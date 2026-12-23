@@ -3,9 +3,8 @@ import { LAYER_PRESETS } from '../constants';
 import { useStore } from '../state/store';
 import { useStudioEngine } from '../engine/StudioEngine';
 
-export function ScenesPanel() {
+export function ScenesPanel({ engine }: { engine: ReturnType<typeof useStudioEngine> }) {
   const project = useStore((state) => state.project);
-  const engine = useStudioEngine();
   const selectedSceneId = useStore((state) => state.selectedInputId);
   const scene = project.scenes.find((item) => item.id === selectedSceneId) ?? project.scenes[0];
   return (

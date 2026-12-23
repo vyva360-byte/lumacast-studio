@@ -67,7 +67,7 @@ function normalizeInput(raw: unknown, fallback: InputDef): InputDef {
     createdAt: Number.isFinite(value.createdAt) ? Number(value.createdAt) : fallback.createdAt,
   };
   if (type === 'color') input.color = typeof value.color === 'string' ? value.color : fallback.color ?? '#112233';
-  if (type === 'demo') input.demoKind = typeof value.demoKind === 'string' ? value.demoKind as InputDef['demoKind'] : fallback.demoKind;
+  if (input.type === 'demo') input.demoKind = typeof value.demoKind === 'string' ? value.demoKind as InputDef['demoKind'] : fallback.demoKind;
   if (type === 'title') input.title = normalizeTitle(value.title, fallback.title ?? makeDefaultTitle());
   if (type === 'scene') input.sceneId = typeof value.sceneId === 'string' ? value.sceneId : fallback.sceneId;
   input.chroma = normalizeChroma(value.chroma);

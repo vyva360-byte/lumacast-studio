@@ -11,6 +11,7 @@ interface EngineHandles {
   programRef: React.RefObject<HTMLCanvasElement | null>;
   outputRef: React.RefObject<HTMLCanvasElement | null>;
   startTransition: (toId: string, type?: TransitionType) => void;
+  setTransitionType: (type: TransitionType) => void;
   setTbar: (value: number) => void;
   startRecording: () => Promise<void>;
   stopRecording: () => void;
@@ -52,6 +53,7 @@ class StudioEngine {
   private whipResource: string | null = null;
   private whipRun = 0;
   private whipTimer = 0;
+  private transitionType: TransitionType = 'fade';
 
   constructor(programCanvas: HTMLCanvasElement, previewCanvas: HTMLCanvasElement, outputCanvas: HTMLCanvasElement) {
     this.programCanvas = programCanvas;
@@ -83,8 +85,12 @@ class StudioEngine {
         const { settings } = useStore.getState().project;
         if (settings.width !== this.width || settings.height !== this.height) this.resize(settings.width, settings.height);
         const project = useStore.getState().project;
+        const onAir = onAirIds(project, true);
         for (const input of project.inputs) {
-          if (input.hasAudio) audioEngine.setInputState(input.id, input);
+          if (input.hasAudio) {
+            const muted = input.muted || (project.settings.autoFollow && !onAir.has(input.id));
+            audioEngine.setInputState(input.id, { ...input, muted });
+          }
         }
         audioEngine.setMaster(project.settings.masterVolume);
       });
@@ -216,7 +222,7 @@ class StudioEngine {
     const state = useStore.getState();
     const project = state.project;
     if (!project.inputs.some((input) => input.id === toId)) return;
-    const transitionType = type ?? (useStore.getState().rightTab === 'video' ? 'fade' : 'fade');
+    const transitionType = type ?? this.transitionType;
     if (transitionType === 'cut' || project.programId === toId) {
       useStore.getState().setProgram(toId);
       useStore.getState().setPreview(toId);
@@ -235,6 +241,10 @@ class StudioEngine {
     });
   }
 
+  setTransitionType(type: TransitionType): void {
+    this.transitionType = type;
+  }
+
   setTbar(value: number): void {
     const state = useStore.getState();
     const progress = Math.min(1, Math.max(0, value));
@@ -245,7 +255,7 @@ class StudioEngine {
         id: uid('transition'),
         fromId: state.project.programId,
         toId: targetId,
-        type: 'fade',
+        type: this.transitionType,
         manual: true,
         start: performance.now(),
         duration: state.project.settings.transitionMs,
@@ -484,12 +494,10 @@ export function useStudioEngine(): EngineHandles {
     const settings = useStore.getState().project.settings;
     engine.resize(settings.width, settings.height);
     engine.start();
-    return () => {
-      // Keep the engine alive across UI rerenders; it is torn down with the page.
-    };
   }, []);
 
   const startTransition = useCallback((toId: string, type?: TransitionType) => engineRef.current?.startTransition(toId, type), []);
+  const setTransitionType = useCallback((type: TransitionType) => engineRef.current?.setTransitionType(type), []);
   const setTbar = useCallback((value: number) => engineRef.current?.setTbar(value), []);
   const startRecording = useCallback(async () => { await engineRef.current?.startRecording(); }, []);
   const stopRecording = useCallback(() => engineRef.current?.stopRecording(), []);
@@ -498,7 +506,7 @@ export function useStudioEngine(): EngineHandles {
   const startWhip = useCallback(async (endpoint: string, token: string) => { await engineRef.current?.startWhip(endpoint, token); }, []);
   const stopWhip = useCallback(async () => { await engineRef.current?.stopWhip(); }, []);
 
-  return { previewRef, programRef, outputRef, startTransition, setTbar, startRecording, stopRecording, captureReplay, openCleanOutput, startWhip, stopWhip };
+  return { previewRef, programRef, outputRef, startTransition, setTransitionType, setTbar, startRecording, stopRecording, captureReplay, openCleanOutput, startWhip, stopWhip };
 }
 
 export function useOnAir(includeAudio = false): Set<string> {

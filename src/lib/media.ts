@@ -36,10 +36,11 @@ export function attachMedia(input: InputDef, blob: Blob): void {
   revokeRuntimeUrl(runtime);
   const url = URL.createObjectURL(blob);
   runtime.objectUrl = url;
-  if (input.type === 'video') {
+  if (input.type === 'video' || input.type === 'replay') {
     const video = runtime.video ?? document.createElement('video');
     video.autoplay = true;
-    video.muted = true;
+    video.muted = false;
+    video.volume = 1;
     video.playsInline = true;
     video.setAttribute('playsinline', '');
     video.loop = input.loop ?? true;
@@ -47,6 +48,7 @@ export function attachMedia(input: InputDef, blob: Blob): void {
     video.playbackRate = input.playbackRate ?? 1;
     video.src = url;
     runtime.video = video;
+    if (input.hasAudio) audioEngine.attachElement(input.id, video);
     video.play().catch(() => {
       // The first frame still renders; playback resumes on the next gesture.
     });

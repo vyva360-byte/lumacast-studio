@@ -17,6 +17,7 @@ export function Monitors({ engine }: MonitorsProps) {
 
   const doTake = () => {
     if (!project.previewId) return;
+    engine.setTransitionType(transitionType);
     engine.startTransition(project.previewId, transitionType);
   };
   const doCut = () => {
@@ -65,7 +66,11 @@ export function Monitors({ engine }: MonitorsProps) {
           <label>
             <span>Transition</span>
             <span className="select-wrap">
-              <select value={transitionType} onChange={(event) => setTransitionType(event.target.value as TransitionType)}>
+              <select value={transitionType} onChange={(event) => {
+                const type = event.target.value as TransitionType;
+                setTransitionType(type);
+                engine.setTransitionType(type);
+              }}>
                 {TRANSITION_TYPES.filter((type) => type !== 'cut').map((type) => (
                   <option key={type} value={type}>{TRANSITION_LABELS[type]}</option>
                 ))}

@@ -166,7 +166,7 @@ export default function App() {
 
         <section className="control-deck">
           <div className="deck-scenes">
-            <ScenesPanel />
+            <ScenesPanel engine={engine} />
             <OverlayPanel />
           </div>
           <div className="deck-inputs">
