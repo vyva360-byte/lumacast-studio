@@ -120,7 +120,11 @@ class StudioEngine {
     window.clearTimeout(this.whipTimer);
     window.clearInterval(this.whipStatsTimer);
     this.recorder?.stop();
+    this.recordingStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    this.recordingStream = null;
     this.stopWhip().catch(() => undefined);
+    this.outputStream?.getVideoTracks().forEach((track) => track.stop());
+    this.outputStream = null;
     this.outputWindow?.close();
     this.initialized = false;
   }
@@ -328,6 +332,13 @@ class StudioEngine {
       useStore.getState().toast('Program recording saved', 'success');
       useStore.getState().setRecording(false);
     };
+    recorder.onerror = () => {
+      this.recordingStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+      this.recordingStream = null;
+      this.recorder = null;
+      useStore.getState().setRecording(false);
+      useStore.getState().toast('Recording failed', 'error');
+    };
     recorder.start(1000);
     this.recorder = recorder;
     useStore.getState().setRecording(true);
@@ -419,11 +430,8 @@ class StudioEngine {
   }
 
   async startWhip(endpoint: string, token: string): Promise<void> {
-    if (!/^https:\/\//i.test(endpoint)) {
-      await this.stopWhip();
-      throw new Error('WHIP endpoint must use HTTPS');
-    }
     await this.stopWhip();
+    if (!/^https:\/\//i.test(endpoint)) throw new Error('WHIP endpoint must use HTTPS');
     const run = ++this.whipRun;
     const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     this.whipPeer = peer;
@@ -502,6 +510,7 @@ class StudioEngine {
     try { peer.close(); } catch { /* already closed */ }
     this.whipStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
     this.whipStream = null;
+    window.clearTimeout(this.whipTimer);
     window.clearInterval(this.whipStatsTimer);
     this.whipStatsTimer = 0;
   }

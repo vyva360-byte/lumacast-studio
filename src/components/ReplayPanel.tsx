@@ -57,9 +57,11 @@ export function ReplayPanel({ engine, modal = false, onClose }: { engine: Return
               }}><Play size={13} /></button>
               <button className="icon-btn" title="Download clip" onClick={() => {
                 const a = document.createElement('a');
+                const ownsUrl = !clip.url;
                 a.href = clip.url ?? URL.createObjectURL(clip.blob);
                 a.download = `${clip.name.replace(/\s+/g, '-').toLowerCase()}.webm`;
                 a.click();
+                if (ownsUrl) setTimeout(() => URL.revokeObjectURL(a.href), 1000);
               }}><Download size={13} /></button>
               <button className="icon-btn" title="Delete clip" onClick={() => removeClip(clip.id)}><Trash2 size={13} /></button>
             </div>

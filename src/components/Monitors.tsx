@@ -24,7 +24,7 @@ export function Monitors({ engine }: MonitorsProps) {
     if (!project.previewId) return;
     engine.cut(project.previewId);
   };
-  const tbarValue = transition?.manual ? transition.progress : transition ? transition.progress : 0;
+  const tbarValue = transition?.manual ? transition.progress : 0;
 
   return (
     <div className="monitors-wrap">

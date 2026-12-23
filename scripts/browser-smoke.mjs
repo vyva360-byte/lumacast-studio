@@ -68,7 +68,11 @@ try {
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     const location = message.location();
-    errors.push(`console: ${message.text()}${location?.url ? ` @ ${location.url}` : ''}`);
+    const text = message.text();
+    const expected = location?.url?.startsWith('https://ingest.test/whip')
+      || (text === 'Failed to load resource: net::ERR_FAILED' && location?.url?.startsWith('https://timeout.test/whip'));
+    if (expected) return;
+    errors.push(`console: ${text}${location?.url ? ` @ ${location.url}` : ''}`);
   });
 
   log('opening app');

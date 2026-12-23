@@ -89,7 +89,7 @@ export function onAirIds(project: {
     if (!input) return;
     ids.add(id);
     if (input.type === 'scene') {
-      const scene = input.sceneId ? sceneMap.get(input.sceneId) : sceneMap.get(input.id);
+      const scene = sceneMap.get(input.sceneId ?? input.id);
       scene?.layers.forEach((layer) => add(layer.inputId, depth + 1));
     }
   };
@@ -99,7 +99,7 @@ export function onAirIds(project: {
   for (const id of [...ids]) {
     const input = inputMap.get(id);
     if (input?.type === 'scene') {
-      const scene = input.sceneId ? sceneMap.get(input.sceneId) : undefined;
+      const scene = sceneMap.get(input.sceneId ?? input.id);
       scene?.layers.forEach((layer) => {
         const child = inputMap.get(layer.inputId);
         if (child?.hasAudio) ids.add(child.id);

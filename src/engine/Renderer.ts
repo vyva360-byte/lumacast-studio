@@ -322,7 +322,7 @@ function drawInputToContext(ctx: CanvasRenderingContext2D, input: InputDef, proj
   ctx.save();
   ctx.globalAlpha = alpha;
   if (input.type === 'scene') {
-    const scene = project.scenes.find((item) => item.id === input.sceneId || item.id === input.id);
+    const scene = project.scenes.find((item) => item.id === input.sceneId) ?? project.scenes.find((item) => item.id === input.id);
     if (scene) {
       for (const layer of scene.layers) {
         const child = project.inputs.find((item) => item.id === layer.inputId);
@@ -333,11 +333,11 @@ function drawInputToContext(ctx: CanvasRenderingContext2D, input: InputDef, proj
           width: layer.width * rect.width,
           height: layer.height * rect.height,
         };
-        drawInputInto(ctx, child, project, childRect, time, layer.opacity, depth + 1);
+        drawInputInto(ctx, child, project, childRect, time, alpha * layer.opacity, depth + 1);
       }
     }
   } else {
-    drawInputInto(ctx, input, project, rect, time, 1, depth + 1);
+    drawInputInto(ctx, input, project, rect, time, alpha, depth + 1);
   }
   ctx.restore();
 }
@@ -357,7 +357,7 @@ function drawInputInto(ctx: CanvasRenderingContext2D, input: InputDef, project: 
   } else if (input.type === 'demo') {
     drawDemoFeed(ctx, input.demoKind ?? 'wide', rect.width, rect.height, time, input.name, rect.x, rect.y);
   } else if (input.type === 'scene') {
-    drawInputToContext(ctx, input, project, rect, time, 1, depth);
+    drawInputToContext(ctx, input, project, rect, time, alpha, depth);
     ctx.restore();
     return;
   } else {
