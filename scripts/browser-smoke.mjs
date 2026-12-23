@@ -40,6 +40,7 @@ server.stdout.on('data', (chunk) => { serverLog += chunk.toString(); });
 server.stderr.on('data', (chunk) => { serverLog += chunk.toString(); });
 
 const results = [];
+const log = (message) => console.log(`[browser-smoke] ${message}`);
 const check = (name, condition, details = '') => {
   results.push({ name, pass: Boolean(condition), details });
   if (!condition) throw new Error(`${name}${details ? `: ${details}` : ''}`);
@@ -49,6 +50,7 @@ const launchOptions = executablePath ? { executablePath } : {};
 
 let browser;
 try {
+  log(`launching ${executablePath ?? 'playwright chromium'}`);
   for (let i = 0; i < 60; i++) {
     try {
       const response = await fetch(URL);
@@ -59,13 +61,20 @@ try {
   browser = await chromium.launch({ ...launchOptions, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    const location = message.location();
+    errors.push(`console: ${message.text()}${location?.url ? ` @ ${location.url}` : ''}`);
+  });
 
+  log('opening app');
   await page.goto(URL, { waitUntil: 'networkidle' });
   await page.waitForSelector('canvas[aria-label="Program monitor"]');
   await delay(1200);
+  log('app rendered');
   check('App renders', await page.locator('.brand strong').textContent() === 'LumaCast');
   check('No startup page errors', errors.length === 0, errors.join(' | '));
 
@@ -85,6 +94,7 @@ try {
   check('Preview canvas has rendered pixels', previewBefore.nonBlackRatio > 0.1, JSON.stringify(previewBefore));
   check('Program canvas has rendered pixels', programBefore.nonBlackRatio > 0.1, JSON.stringify(programBefore));
 
+  log('testing cut');
   await page.locator('.input-card', { hasText: 'City Skyline' }).click();
   await page.locator('.input-card', { hasText: 'City Skyline' }).getByRole('button', { name: 'PVW' }).click();
   await delay(200);
@@ -95,6 +105,7 @@ try {
 
   await page.locator('.input-card', { hasText: 'Studio Wide' }).click();
   await page.locator('.input-card', { hasText: 'Studio Wide' }).getByRole('button', { name: 'PVW' }).click();
+  log('testing take');
   await page.locator('select').first().selectOption('wipe');
   await page.locator('.take-btn').click();
   await delay(100);
@@ -103,6 +114,7 @@ try {
   await delay(900);
   check('Take completes to preview input', await page.locator('.program .monitor-input').textContent() === 'Studio Wide');
 
+  log('testing tbar');
   const tbar = page.locator('input[aria-label="Manual transition T-bar"]');
   await page.locator('.input-card', { hasText: 'City Skyline' }).click();
   await page.locator('.input-card', { hasText: 'City Skyline' }).getByRole('button', { name: 'PVW' }).click();
@@ -124,6 +136,7 @@ try {
   await delay(200);
   check('T-bar completes to preview', await page.locator('.program .monitor-input').textContent() === 'City Skyline');
 
+  log('testing ftb');
   await page.locator('.ftb-btn').click();
   await delay(150);
   const ftbPixels = await canvasStats('Program output canvas');
@@ -131,6 +144,7 @@ try {
   await page.locator('.ftb-btn').click();
   await delay(150);
 
+  log('testing scene');
   await page.locator('.scene-card', { hasText: 'Talk Show' }).click();
   await page.locator('.scene-card', { hasText: 'Talk Show' }).dblclick();
   await delay(1000);
@@ -138,6 +152,7 @@ try {
   const scenePixels = await canvasStats('Program monitor');
   check('Scene renders layers', scenePixels.nonBlackRatio > 0.1, JSON.stringify(scenePixels));
 
+  log('testing title and audio');
   await page.locator('.input-card', { hasText: 'Studio Wide' }).click();
   await page.getByRole('tab', { name: 'Title' }).click();
   await page.locator('.input-card', { hasText: 'Lower Third' }).click();
@@ -156,6 +171,7 @@ try {
   });
   check('Audio control accepts changes', await volume.inputValue() === '0.42');
 
+  log('testing recording');
   const recordButton = page.locator('.record-btn');
   await recordButton.click();
   await delay(1600);
@@ -166,6 +182,7 @@ try {
   check('Recording downloads WebM', download.suggestedFilename().endsWith('.webm'), download.suggestedFilename());
   await delay(300);
 
+  log('testing replay');
   await page.getByRole('button', { name: 'Replay' }).click();
   await page.locator('.replay-modal').getByRole('button', { name: 'Capture Replay' }).click();
   await delay(2500);
@@ -174,6 +191,7 @@ try {
   await delay(300);
   check('Replay inserts an input', await page.locator('.input-card', { hasText: 'Replay' }).count() > 0);
 
+  log('testing save/open');
   const saveDownload = page.waitForEvent('download', { timeout: 10000 });
   await page.getByRole('button', { name: 'Save' }).click();
   const saved = await saveDownload;
@@ -185,6 +203,7 @@ try {
     check('Project reopens', await page.locator('.toast').filter({ hasText: 'Project opened' }).count() > 0);
   }
 
+  log('testing clean output');
   const popupPromise = page.waitForEvent('popup', { timeout: 10000 });
   await page.getByRole('button', { name: 'Output' }).click();
   const popup = await popupPromise;
@@ -192,12 +211,14 @@ try {
   check('Clean output opens', await popup.locator('video#out').count() === 1);
   await popup.close();
 
+  log('testing WHIP validation');
   await page.getByRole('button', { name: 'Stream' }).click();
   await page.locator('input[type="url"]').fill('http://insecure.example/whip');
   await page.getByRole('button', { name: 'Go Live' }).click();
   await delay(300);
   check('WHIP rejects non-HTTPS', (await page.locator('.stream-state').textContent()).toLowerCase().includes('error'));
 
+  log('checking final errors');
   check('No runtime page errors', errors.length === 0, errors.join(' | '));
   console.log(JSON.stringify({ ok: true, results }, null, 2));
 } catch (error) {
