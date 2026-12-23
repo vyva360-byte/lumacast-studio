@@ -6,6 +6,7 @@ import { formatTimecode, isEditableTarget } from './lib/utils';
 import { audioEngine } from './audio/AudioEngine';
 import { AudioUnlock } from './AudioUnlock';
 import { MediaRestorer } from './MediaRestorer';
+import { AddInputDialog } from './components/AddInputDialog';
 import { OverlayPanel } from './components/OverlayPanel';
 import { ContextMenu } from './components/ContextMenu';
 import { InputDeck } from './components/InputDeck';

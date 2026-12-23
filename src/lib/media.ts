@@ -1,4 +1,4 @@
-import { audioEngine } from './audio/AudioEngine';
+import { audioEngine } from '../audio/AudioEngine';
 import type { InputDef } from '../types';
 
 export interface MediaRuntime {

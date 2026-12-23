@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { audioEngine } from '../audio/AudioEngine';
+import { audioEngine } from './audio/AudioEngine';
 
 export function AudioUnlock() {
   useEffect(() => {

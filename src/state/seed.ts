@@ -1,6 +1,6 @@
-import { LAYER_PRESETS } from './constants';
-import type { InputDef, LayerDef, Project, TitleData } from './types';
-import { uid } from './utils';
+import { LAYER_PRESETS } from '../constants';
+import type { InputDef, LayerDef, Project, TitleData } from '../types';
+import { uid } from '../lib/utils';
 
 export function makeDefaultTitle(kind: TitleData['kind'] = 'lower'): TitleData {
   return {

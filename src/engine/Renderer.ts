@@ -1,7 +1,7 @@
 import type { ChromaSettings, DemoKind, InputDef, LayerDef, Project, ReplayClip, TitleData, TransitionType } from '../types';
-import { coverCrop, easeInOut, hexToRgb, smoothstep } from './utils';
-import { getDemoImage } from './idb';
-import { getMedia } from './media';
+import { coverCrop, easeInOut, hexToRgb, smoothstep } from '../lib/utils';
+import { getDemoImage } from '../lib/idb';
+import { getMedia } from '../lib/media';
 
 interface Rect { x: number; y: number; width: number; height: number }
 

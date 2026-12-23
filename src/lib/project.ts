@@ -1,5 +1,5 @@
-import { LAYER_PRESETS, TRANSITION_LABELS } from './constants';
-import type { InputDef, LayerDef, Project, ProjectFile, TitleData, TransitionType } from './types';
+import { LAYER_PRESETS, TRANSITION_LABELS } from '../constants';
+import type { InputDef, LayerDef, Project, ProjectFile, TitleData, TransitionType } from '../types';
 import { clamp, uid } from './utils';
 import { makeDefaultTitle } from '../state/seed';
 
