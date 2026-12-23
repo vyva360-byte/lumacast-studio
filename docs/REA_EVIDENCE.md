@@ -39,7 +39,10 @@ Public documentation describes camera and capture inputs, NDI, video/audio files
 
 ## Verification boundary
 
-- Build, type-check, and unit tests run on the AWS Build Box.
-- Browser behavior is tested in Chromium against the production bundle.
-- Camera/screen permission flows, a real WHIP peer, Firefox/Safari, touch input, and long-duration resource use are not claimed unless explicitly tested in the final report.
+- Build, type-check, and unit tests run on the AWS Build Box (lane `i-0886d950c729f2bad`, `us-east-2`).
+- Verified at commit `5ac55e6`: typecheck passed, 17 unit tests passed, and the production Vite build passed.
+- The production bundle was exercised in headless Chromium with a 26-check smoke suite covering canvas pixels, Cut/Take, Wipe transition, T-bar, animated fade to black, scene compositing, title and audio controls, WebM recording download, replay capture/insertion, project save/reopen, clean output with video/audio tracks, and WHIP validation/failure/timeout behavior. All checks passed.
+- Camera/screen permission flows, a successful real WHIP peer connection, Firefox/Safari, touch input, and long-duration resource use remain unverified.
+- Replay clips buffer Program video only; historical audio is not claimed. Program recording and clean output include Program audio.
+- GitHub Actions runs currently fail before executing steps (account-level runner/billing issue); the AWS Build Box is the authoritative verification path.
 - No claim is made of native vMix feature parity or of copying vMix internals.

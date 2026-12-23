@@ -27,17 +27,31 @@ Open `http://localhost:3000`.
 ## Verification
 
 ```bash
+npm ci
 npm run typecheck
 npm test
 npm run build
+npm run test:browser
 ```
+
+`npm run test:browser` serves the production bundle and runs a headless Chromium smoke suite against it. On this machine, set `CHROMIUM_EXECUTABLE` if Playwright's bundled browser is unavailable; the script otherwise discovers installed Playwright Chromium builds.
+
+Verified on the AWS Build Box (lane `i-0886d950c729f2bad`, region `us-east-2`) at commit `5ac55e6`:
+
+- Typecheck passed.
+- Unit tests: 4 files, 17 tests passed.
+- Production Vite build passed.
+- Chromium smoke suite passed all 26 checks against the production bundle.
+
+The browser suite covers canvas pixels, Cut/Take, Wipe transition, T-bar, animated fade to black, scene compositing, title and audio controls, WebM recording download, replay capture and insertion, project save/reopen, clean output with video/audio tracks, and WHIP validation/failure/timeout paths. It is not a test of a real WHIP peer.
 
 ## Browser and platform limits
 
 - Use a current Chromium browser for the widest codec and capture support. Camera and screen capture require `http://localhost` or HTTPS.
-- WHIP needs an ingest endpoint with CORS enabled and a reachable WebRTC path. STUN is configured; TURN is not bundled.
+- WHIP needs an ingest endpoint with CORS enabled and a reachable WebRTC path. STUN is configured; TURN is not bundled. WHIP failure and timeout handling is exercised in Chromium; successful ingest against a real WHIP peer remains unverified.
 - WebM is the recording/replay container. MP4, NDI, SDI, SRT, RTMP, capture cards, ISO recording, multi-bitrate streaming, and native vMix-style outputs are outside this browser implementation.
 - Live camera/screen permissions and a real WHIP peer must be tested on the target machine and network.
+- Replay clips currently contain buffered Program video without historical audio; recording and clean output include Program audio.
 - This is a compact browser production tool, not a full vMix replacement.
 
 ## REA and clean-room scope
