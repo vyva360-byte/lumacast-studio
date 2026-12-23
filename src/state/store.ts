@@ -161,8 +161,9 @@ export const useStore = create<StoreState>((set, get) => ({
     const input = project.inputs.find((item) => item.id === id);
     if (!input) return;
     clearMedia(id);
-    if (input.assetId && !project.inputs.some((item) => item.id !== id && item.assetId === input.assetId)) {
-      void import('../lib/idb').then(({ deleteAsset }) => deleteAsset(input.assetId)).catch(() => undefined);
+    const assetId = input.assetId;
+    if (assetId && !project.inputs.some((item) => item.id !== id && item.assetId === assetId)) {
+      void import('../lib/idb').then(({ deleteAsset }) => deleteAsset(assetId)).catch(() => undefined);
     }
     const scenes = project.scenes.filter((scene) => scene.id !== id);
     const inputs = project.inputs.filter((item) => item.id !== id).map((item) => item);
