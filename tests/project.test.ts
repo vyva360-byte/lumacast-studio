@@ -63,6 +63,7 @@ describe('project persistence', () => {
 
   it('resolves scene layers and overlays on air recursively', () => {
     const project = createSeedProject();
+    project.programId = 'scene-talk';
     project.overlays[0] = { id: 'overlay-1', inputId: 'title-score', active: true };
     const ids = onAirIds(project, true);
     expect(ids.has('demo-wide')).toBe(true);
@@ -85,7 +86,7 @@ describe('project persistence', () => {
 describe('project validation', () => {
   it('rejects unsupported formats', () => {
     expect(() => parseProject('{}')).toThrow(/Unsupported/);
-    expect(() => parseProject('not json')).toThrow(/not valid/);
+    expect(() => parseProject('not json')).toThrow(/not valid/i);
   });
 
   it('keeps overlay slots bounded to four', () => {
