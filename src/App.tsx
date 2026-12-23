@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleHelp, Keyboard, Radio, Save, Undo2, Redo2, MonitorPlay, FolderOpen, FilePlus2, Tv, Settings } from 'lucide-react';
-import { useStore } from '../state/store';
-import { useUiStore } from '../state/uiStore';
-import { formatTimecode, isEditableTarget } from '../lib/utils';
-import { audioEngine } from '../audio/AudioEngine';
-function AudioUnlock() {
-  useEffect(() => {
-    const unlock = () => {
-      try { audioEngine.ensure(); } catch { /* audio unavailable */ }
-    };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    return () => window.removeEventListener('pointerdown', unlock);
-  }, []);
-  return null;
-}
+import { useStore } from './state/store';
+import { useUiStore } from './state/uiStore';
+import { formatTimecode, isEditableTarget } from './lib/utils';
+import { audioEngine } from './audio/AudioEngine';
+import { AudioUnlock } from './AudioUnlock';
+import { MediaRestorer } from './MediaRestorer';
+import { OverlayPanel } from './components/OverlayPanel';
+import { ContextMenu } from './components/ContextMenu';
+import { InputDeck } from './components/InputDeck';
+import { Inspector } from './components/Inspector';
+import { Mixer } from './components/Mixer';
+import { Monitors } from './components/Monitors';
+import { OutputDialog } from './components/OutputDialog';
+import { ReplayPanel } from './components/ReplayPanel';
+import { ScenesPanel } from './components/ScenesPanel';
+import { ShortcutsDialog } from './components/ShortcutsDialog';
+import { StreamDialog } from './components/StreamDialog';
+import { useStudioEngine } from './engine/StudioEngine';
 
 export default function App() {
   const engine = useStudioEngine();
@@ -103,7 +107,7 @@ export default function App() {
     else toast('No supported media files found', 'warn');
     for (const input of inputs) {
       if (input.assetId) {
-        const { attachMediaById } = await import('../lib/media');
+        const { attachMediaById } = await import('./lib/media');
         void attachMediaById(input);
       }
     }
@@ -203,3 +207,35 @@ export default function App() {
     </div>
   );
 }
+
+async function filesToInputs(files: FileList | null): Promise<InputDef[]> {
+  if (!files) return [];
+  const { putAsset } = await import('./lib/idb');
+  const inputs: InputDef[] = [];
+  for (const file of Array.from(files)) {
+    const type = file.type.startsWith('video/') ? 'video' : file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio' : null;
+    if (!type) continue;
+    const assetId = uid('asset');
+    await putAsset(assetId, file);
+    inputs.push({
+      id: uid(type),
+      name: file.name.replace(/\.[^.]+$/, ''),
+      type,
+      assetId,
+      fileName: file.name,
+      mime: file.type,
+      volume: type === 'audio' ? 0.85 : 0.8,
+      muted: false,
+      solo: false,
+      hasAudio: type === 'video' || type === 'audio',
+      loop: true,
+      playbackRate: 1,
+      createdAt: Date.now(),
+    });
+  }
+  return inputs;
+}
+
+import type { InputDef } from './types';
+import { uid } from './lib/utils';
+import { audioEngine as _audioEngine } from './audio/AudioEngine';

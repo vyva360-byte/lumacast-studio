@@ -1,7 +1,7 @@
+import { Layers, Plus, Trash2 } from 'lucide-react';
+import { LAYER_PRESETS } from '../constants';
 import { useStore } from '../state/store';
 import { useStudioEngine } from '../engine/StudioEngine';
-import { LAYER_PRESETS } from '../constants';
-import type { TitleData } from '../types';
 
 export function ScenesPanel() {
   const project = useStore((state) => state.project);
