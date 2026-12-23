@@ -3,6 +3,7 @@ import { useStore } from './state/store';
 
 export function MediaRestorer() {
   const project = useStore((state) => state.project);
+  const assetKey = project.inputs.map((input) => `${input.id}:${input.assetId ?? ''}`).join('|');
   useEffect(() => {
     let cancelled = false;
     const restore = async () => {
@@ -14,6 +15,6 @@ export function MediaRestorer() {
     };
     void restore();
     return () => { cancelled = true; };
-  }, [project.id]);
+  }, [project.id, assetKey]);
   return null;
 }
