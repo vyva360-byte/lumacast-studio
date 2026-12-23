@@ -1,6 +1,7 @@
 import { useStore } from '../state/store';
 import { useStudioEngine } from '../engine/StudioEngine';
-import { Layers, Plus, Trash2 } from 'lucide-react';
+import { LAYER_PRESETS } from '../constants';
+import type { TitleData } from '../types';
 
 export function ScenesPanel() {
   const project = useStore((state) => state.project);
@@ -44,7 +45,11 @@ export function ScenesPanel() {
                 <span className="layer-name">{input?.name ?? 'Missing'}</span>
                 <select
                   value={layer.preset}
-                  onChange={(event) => useStore.getState().updateSceneLayer(scene.id, layer.id, { preset: event.target.value as typeof layer.preset })}
+                  onChange={(event) => {
+                  const preset = event.target.value as typeof layer.preset;
+                  const box = preset === 'custom' ? { x: layer.x, y: layer.y, width: layer.width, height: layer.height } : LAYER_PRESETS[preset];
+                  useStore.getState().updateSceneLayer(scene.id, layer.id, { preset, ...box });
+                }}
                   aria-label={`Layer preset for ${input?.name ?? 'layer'}`}
                 >
                   <option value="full">Full</option>

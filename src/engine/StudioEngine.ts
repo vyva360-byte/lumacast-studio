@@ -50,6 +50,7 @@ class StudioEngine {
   private outputStream: MediaStream | null = null;
   private whipPeer: RTCPeerConnection | null = null;
   private whipResource: string | null = null;
+  private whipRun = 0;
   private whipTimer = 0;
 
   constructor(programCanvas: HTMLCanvasElement, previewCanvas: HTMLCanvasElement, outputCanvas: HTMLCanvasElement) {
@@ -382,6 +383,7 @@ class StudioEngine {
   async startWhip(endpoint: string, token: string): Promise<void> {
     if (!/^https:\/\//i.test(endpoint)) throw new Error('WHIP endpoint must use HTTPS');
     await this.stopWhip();
+    const run = ++this.whipRun;
     const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     this.whipPeer = peer;
     const stream = this.programCanvas.captureStream(useStore.getState().project.settings.fps);
@@ -389,12 +391,13 @@ class StudioEngine {
     for (const track of audioEngine.getAudioTracks()) peer.addTrack(track, stream);
     useStore.getState().setStream({ status: 'connecting', startedAt: Date.now(), error: null, bitrateKbps: 0 });
     const fail = (message: string) => {
-      if (this.whipPeer !== peer) return;
+      if (this.whipPeer !== peer || run !== this.whipRun) return;
       useStore.getState().setStream({ status: 'error', error: message, startedAt: null, bitrateKbps: 0 });
       peer.close();
       this.whipPeer = null;
     };
     peer.onconnectionstatechange = () => {
+      if (this.whipPeer !== peer || run !== this.whipRun) return;
       if (peer.connectionState === 'connected') {
         useStore.getState().setStream({ status: 'onair', error: null });
       } else if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
@@ -402,7 +405,7 @@ class StudioEngine {
       }
     };
     this.whipTimer = window.setTimeout(() => {
-      if (useStore.getState().stream.status === 'connecting') fail('Connection timed out after 15 seconds');
+      if (run === this.whipRun && useStore.getState().stream.status === 'connecting') fail('Connection timed out after 15 seconds');
     }, 15000);
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
@@ -426,16 +429,19 @@ class StudioEngine {
       },
       body: peer.localDescription?.sdp ?? offer.sdp ?? '',
     });
+    if (run !== this.whipRun) return;
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       throw new Error(`WHIP ingest rejected the offer (${response.status})${text ? `: ${text.slice(0, 140)}` : ''}`);
     }
     const answer = await response.text();
+    if (run !== this.whipRun) return;
     await peer.setRemoteDescription({ type: 'answer', sdp: answer });
     this.whipResource = response.headers.get('Location');
   }
 
   async stopWhip(): Promise<void> {
+    ++this.whipRun;
     window.clearTimeout(this.whipTimer);
     const peer = this.whipPeer;
     this.whipPeer = null;

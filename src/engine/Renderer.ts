@@ -486,7 +486,7 @@ export function drawTransition(ctx: CanvasRenderingContext2D, type: TransitionTy
       ctx.drawImage(from, 0, 0, w, h);
       ctx.save();
       ctx.globalAlpha = t * 0.92;
-      const radius = Math.max(w, h) * 0.8 * smoothstep(t);
+      const radius = Math.max(1, Math.max(w, h) * 0.8 * smoothstep(t));
       const gradient = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, radius);
       gradient.addColorStop(0, 'rgba(0,0,0,0.45)');
       gradient.addColorStop(0.8, 'rgba(0,0,0,0.1)');

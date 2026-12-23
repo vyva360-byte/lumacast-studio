@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useStudioEngine } from '../engine/StudioEngine';
 import { useStore } from '../state/store';
 import { ChevronDown, Radio, Zap } from 'lucide-react';
@@ -6,18 +6,14 @@ import { TRANSITION_TYPES, TRANSITION_LABELS } from '../constants';
 import type { TransitionType } from '../types';
 import { formatTimecode } from '../lib/utils';
 
-interface MonitorsProps {
-  engine: ReturnType<typeof useStudioEngine>;
-}
+interface MonitorsProps { engine: ReturnType<typeof useStudioEngine>; }
 
 export function Monitors({ engine }: MonitorsProps) {
   const project = useStore((state) => state.project);
   const transition = useStore((state) => state.transition);
-  const setTransition = useStore((state) => state.setTransition);
   const previewInput = project.inputs.find((input) => input.id === project.previewId);
   const programInput = project.inputs.find((input) => input.id === project.programId);
-  const [transitionType, setTransitionType] = useStateSafe<TransitionType>('fade');
-  const dragging = useRef(false);
+  const [transitionType, setTransitionType] = useState<TransitionType>('fade');
 
   const doTake = () => {
     if (!project.previewId) return;
@@ -96,8 +92,6 @@ export function Monitors({ engine }: MonitorsProps) {
             step="0.001"
             value={tbarValue}
             aria-label="Manual transition T-bar"
-            onPointerDown={() => { dragging.current = true; }}
-            onPointerUp={() => { dragging.current = false; }}
             onChange={(event) => engine.setTbar(Number(event.target.value))}
           />
           <span className="tbar-knob" style={{ left: `calc(${tbarValue * 100}% - 7px)` }} />
@@ -111,10 +105,3 @@ export function Monitors({ engine }: MonitorsProps) {
     </div>
   );
 }
-
-function useStateSafe<T>(initial: T): [T, (value: T) => void] {
-  const [value, setValue] = React.useState<T>(initial);
-  return [value, setValue];
-}
-
-import React from 'react';

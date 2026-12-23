@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createSeedProject, makeDefaultTitle } from './seed';
 import { normalizeProject, parseProject, projectWithoutLiveInputs, serializeProject } from '../lib/project';
+import { clearAllMedia, clearMedia } from '../lib/media';
 import { downloadBlob, uid } from '../lib/utils';
 import type { InputDef, Project, ReplayClip, StreamState, Toast, TransitionState, TransitionType } from '../types';
 
@@ -126,6 +127,7 @@ export const useStore = create<StoreState>((set, get) => ({
     };
   }),
   newProject: () => {
+    clearAllMedia();
     const project = createSeedProject();
     set({ project, selectedInputId: null, historyPast: [], historyFuture: [], transition: null, ftb: 0 });
     get().toast('New project created', 'success');
@@ -137,6 +139,7 @@ export const useStore = create<StoreState>((set, get) => ({
     get().toast('Project saved', 'success');
   },
   openProject: (raw) => {
+    clearAllMedia();
     const project = normalizeProject(parseProject(raw));
     set({ project, selectedInputId: null, historyPast: [], historyFuture: [], transition: null, ftb: 0 });
     get().toast('Project opened', 'success');
@@ -151,6 +154,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const project = get().project;
     const input = project.inputs.find((item) => item.id === id);
     if (!input) return;
+    clearMedia(id);
     const scenes = project.scenes.filter((scene) => scene.id !== id);
     const inputs = project.inputs.filter((item) => item.id !== id).map((item) => item);
     const ids = new Set(inputs.map((item) => item.id));
