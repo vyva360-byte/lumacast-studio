@@ -169,7 +169,7 @@ export function serializeProject(project: Project): string {
 
 export function parseProject(raw: string): Project {
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error('This is not a valid LumaCast project file'); }
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid JSON: this is not a valid LumaCast project file'); }
   if (!isRecord(parsed) || parsed.format !== 'lumacast' || parsed.version !== 1 || !isRecord(parsed.project)) {
     throw new Error('Unsupported LumaCast project format');
   }

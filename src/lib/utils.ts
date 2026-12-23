@@ -89,7 +89,7 @@ export function onAirIds(project: {
     if (!input) return;
     ids.add(id);
     if (input.type === 'scene') {
-      const scene = input.sceneId ? sceneMap.get(input.sceneId) : undefined;
+      const scene = input.sceneId ? sceneMap.get(input.sceneId) : sceneMap.get(input.id);
       scene?.layers.forEach((layer) => add(layer.inputId, depth + 1));
     }
   };
