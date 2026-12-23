@@ -1,0 +1,9 @@
+.overlay-panel { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.overlay-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.overlay-slot { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-raised); }
+.overlay-slot.active { border-color: rgba(200,245,96,0.5); }
+.overlay-slot button { height: 22px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-2); color: var(--muted); font-family: var(--font-mono); font-size: 7px; cursor: pointer; }
+.overlay-slot.active button { color: var(--accent); }
+.overlay-slot select { width: 100%; height: 22px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-2); color: var(--muted); font-size: 7px; }
+.status-led { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
+.status-led.on { background: var(--accent); box-shadow: 0 0 6px rgba(200,245,96,0.5); }

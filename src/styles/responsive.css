@@ -1,0 +1,25 @@
+@media (max-width: 1280px) {
+  .workspace { padding: 6px; gap: 6px; }
+  .control-deck { grid-template-columns: 190px minmax(0, 1fr) 290px; }
+  .input-grid { grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); }
+  .transition-rack { grid-template-columns: auto minmax(190px, 1fr) 180px; gap: 8px; }
+  .cut-btn, .take-btn, .ftb-btn { padding: 0 10px; }
+}
+@media (max-height: 820px) and (min-width: 901px) {
+  .workspace { gap: 5px; }
+  .monitors-panel { padding: 7px; }
+  .monitor-footer { margin-top: 5px; }
+  .transition-rack { margin-top: 6px; padding: 6px; }
+  .replay-strip { min-height: 76px; max-height: 96px; }
+  .input-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
+}
+@media (max-height: 690px) and (min-width: 901px) {
+  .app-shell { grid-template-rows: 42px minmax(0, 1fr); }
+  .topbar { min-height: 42px; }
+  .replay-strip { display: none; }
+  .control-deck { grid-template-columns: 180px minmax(0, 1fr) 280px; }
+  .input-card .input-thumb { aspect-ratio: 16 / 8; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
