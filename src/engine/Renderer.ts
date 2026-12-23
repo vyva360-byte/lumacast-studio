@@ -28,16 +28,23 @@ function vignette(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   ctx.fillRect(0, 0, w, h);
 }
 
-function drawCover(ctx: CanvasRenderingContext2D, source: CanvasImageSource, sw: number, sh: number, w: number, h: number, zoom = 1): void {
+function drawCover(ctx: CanvasRenderingContext2D, source: CanvasImageSource, sw: number, sh: number, w: number, h: number, zoom = 1, offsetX = 0, offsetY = 0): void {
   const crop = coverCrop(sw, sh, w, h);
   const width = crop.width * zoom;
   const height = crop.height * zoom;
-  const x = (w - width) / 2;
-  const y = (h - height) / 2;
+  const x = offsetX + (w - width) / 2;
+  const y = offsetY + (h - height) / 2;
   ctx.drawImage(source, x, y, width, height);
 }
 
-export function drawDemoFeed(ctx: CanvasRenderingContext2D, kind: DemoKind, w: number, h: number, time: number, label?: string): void {
+export function drawDemoFeed(ctx: CanvasRenderingContext2D, kind: DemoKind, w: number, h: number, time: number, label?: string, offsetX = 0, offsetY = 0): void {
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  drawDemoFeedAt(ctx, kind, w, h, time, label);
+  ctx.restore();
+}
+
+function drawDemoFeedAt(ctx: CanvasRenderingContext2D, kind: DemoKind, w: number, h: number, time: number, label?: string): void {
   if (kind === 'wide' || kind === 'skyline' || kind === 'guest' || kind === 'virtual') {
     const image = getDemoImage(kind);
     if (image) {
@@ -128,7 +135,14 @@ export function drawDemoFeed(ctx: CanvasRenderingContext2D, kind: DemoKind, w: n
   ctx.fillText(label || 'LumaCast', w * 0.08, h * 0.82);
 }
 
-export function drawPlaceholder(ctx: CanvasRenderingContext2D, input: InputDef, w: number, h: number, time: number): void {
+export function drawPlaceholder(ctx: CanvasRenderingContext2D, input: InputDef, w: number, h: number, time: number, offsetX = 0, offsetY = 0): void {
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  drawPlaceholderAt(ctx, input, w, h, time);
+  ctx.restore();
+}
+
+function drawPlaceholderAt(ctx: CanvasRenderingContext2D, input: InputDef, w: number, h: number, time: number): void {
   const gradient = ctx.createLinearGradient(0, 0, w, h);
   gradient.addColorStop(0, '#0c1118');
   gradient.addColorStop(1, '#13222c');
@@ -159,13 +173,11 @@ export function drawPlaceholder(ctx: CanvasRenderingContext2D, input: InputDef, 
   ctx.textAlign = 'start';
 }
 
-function applyChroma(source: HTMLCanvasElement, ctx: CanvasRenderingContext2D, w: number, h: number, settings: ChromaSettings): void {
+function applyChroma(source: HTMLCanvasElement, sourceCtx: CanvasRenderingContext2D, ctx: CanvasRenderingContext2D, rect: Rect, settings: ChromaSettings): void {
   if (!settings.enabled) {
-    ctx.drawImage(source, 0, 0, w, h);
+    ctx.drawImage(source, rect.x, rect.y, rect.width, rect.height);
     return;
   }
-  const sourceCtx = source.getContext('2d', { willReadFrequently: true });
-  if (!sourceCtx) return;
   const image = sourceCtx.getImageData(0, 0, source.width, source.height);
   const data = image.data;
   const [kr, kg, kb] = hexToRgb(settings.color);
@@ -187,45 +199,52 @@ function applyChroma(source: HTMLCanvasElement, ctx: CanvasRenderingContext2D, w
     }
   }
   sourceCtx.putImageData(image, 0, 0);
-  ctx.drawImage(source, 0, 0, w, h);
+  ctx.drawImage(source, rect.x, rect.y, rect.width, rect.height);
 }
 
-function drawVirtualBackground(ctx: CanvasRenderingContext2D, w: number, h: number, kind: ChromaSettings['virtualBackground'], time: number): void {
+function drawVirtualBackground(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, kind: ChromaSettings['virtualBackground'], time: number): void {
   if (kind === 'none') return;
   if (kind === 'sky') {
-    const gradient = ctx.createLinearGradient(0, 0, 0, h);
+    const gradient = ctx.createLinearGradient(x, y, x, y + h);
     gradient.addColorStop(0, '#071527');
     gradient.addColorStop(1, '#1c5d79');
     ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(x, y, w, h);
     ctx.fillStyle = 'rgba(255,255,255,0.65)';
     for (let i = 0; i < 50; i++) {
-      const x = (i * 193.7) % w;
-      const y = (i * 83.3) % (h * 0.65);
+      const sx = x + (i * 193.7) % w;
+      const sy = y + (i * 83.3) % (h * 0.65);
       const r = 0.5 + ((i * 7) % 3);
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
     }
   } else if (kind === 'studio') {
-    const gradient = ctx.createLinearGradient(0, 0, w, h);
+    const gradient = ctx.createLinearGradient(x, y, x + w, y + h);
     gradient.addColorStop(0, '#182431');
     gradient.addColorStop(1, '#10151a');
     ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(x, y, w, h);
     ctx.fillStyle = 'rgba(200,245,96,0.12)';
-    ctx.fillRect(0, h * 0.75, w, h * 0.25);
+    ctx.fillRect(x, y + h * 0.75, w, h * 0.25);
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    ctx.beginPath(); ctx.arc(w * 0.78, h * 0.3, h * 0.45, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + w * 0.78, y + h * 0.3, h * 0.45, 0, Math.PI * 2); ctx.fill();
   } else {
     const hue = (time * 8) % 360;
-    const gradient = ctx.createLinearGradient(0, 0, w, h);
+    const gradient = ctx.createLinearGradient(x, y, x + w, y + h);
     gradient.addColorStop(0, `hsl(${hue}, 45%, 18%)`);
     gradient.addColorStop(1, `hsl(${(hue + 80) % 360}, 50%, 12%)`);
     ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(x, y, w, h);
   }
 }
 
-function drawTitle(ctx: CanvasRenderingContext2D, title: TitleData, w: number, h: number, time: number): void {
+function drawTitle(ctx: CanvasRenderingContext2D, title: TitleData, w: number, h: number, time: number, offsetX = 0, offsetY = 0): void {
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  drawTitleAt(ctx, title, w, h, time);
+  ctx.restore();
+}
+
+function drawTitleAt(ctx: CanvasRenderingContext2D, title: TitleData, w: number, h: number, time: number): void {
   const accent = title.accent;
   if (title.kind === 'lower') {
     const width = w * (title.style === 'minimal' ? 0.5 : 0.62);
@@ -298,23 +317,27 @@ function drawTitle(ctx: CanvasRenderingContext2D, title: TitleData, w: number, h
   }
 }
 
-function drawInputToContext(ctx: CanvasRenderingContext2D, input: InputDef, project: Project, w: number, h: number, time: number, alpha: number, depth: number): void {
+function drawInputToContext(ctx: CanvasRenderingContext2D, input: InputDef, project: Project, rect: Rect, time: number, alpha: number, depth: number): void {
   if (alpha <= 0 || depth > 4) return;
   ctx.save();
   ctx.globalAlpha = alpha;
   if (input.type === 'scene') {
     const scene = project.scenes.find((item) => item.id === input.sceneId || item.id === input.id);
     if (scene) {
-      const sorted = [...scene.layers].sort((a, b) => scene.layers.indexOf(a) - scene.layers.indexOf(b));
-      for (const layer of sorted) {
+      for (const layer of scene.layers) {
         const child = project.inputs.find((item) => item.id === layer.inputId);
         if (!child) continue;
-        const rect = { x: layer.x * w, y: layer.y * h, width: layer.width * w, height: layer.height * h };
-        drawInputInto(ctx, child, project, rect, time, layer.opacity, depth + 1);
+        const childRect = {
+          x: rect.x + layer.x * rect.width,
+          y: rect.y + layer.y * rect.height,
+          width: layer.width * rect.width,
+          height: layer.height * rect.height,
+        };
+        drawInputInto(ctx, child, project, childRect, time, layer.opacity, depth + 1);
       }
     }
   } else {
-    drawInputInto(ctx, input, project, { x: 0, y: 0, width: w, height: h }, time, 1, depth + 1);
+    drawInputInto(ctx, input, project, rect, time, 1, depth + 1);
   }
   ctx.restore();
 }
@@ -330,11 +353,11 @@ function drawInputInto(ctx: CanvasRenderingContext2D, input: InputDef, project: 
     ctx.fillStyle = input.color ?? '#112233';
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
   } else if (input.type === 'title') {
-    drawTitle(ctx, input.title ?? { kind: 'lower', style: 'bold', heading: '', subheading: '', home: '', away: '', homeScore: 0, awayScore: 0, accent: '#c8f560' }, rect.width, rect.height, time);
+    drawTitle(ctx, input.title ?? { kind: 'lower', style: 'bold', heading: '', subheading: '', home: '', away: '', homeScore: 0, awayScore: 0, accent: '#c8f560' }, rect.width, rect.height, time, rect.x, rect.y);
   } else if (input.type === 'demo') {
-    drawDemoFeed(ctx, input.demoKind ?? 'wide', rect.width, rect.height, time, input.name);
+    drawDemoFeed(ctx, input.demoKind ?? 'wide', rect.width, rect.height, time, input.name, rect.x, rect.y);
   } else if (input.type === 'scene') {
-    drawInputToContext(ctx, input, project, rect.width, rect.height, time, 1, depth);
+    drawInputToContext(ctx, input, project, rect, time, 1, depth);
     ctx.restore();
     return;
   } else {
@@ -342,28 +365,43 @@ function drawInputInto(ctx: CanvasRenderingContext2D, input: InputDef, project: 
     const video = runtime?.video;
     const image = runtime?.image;
     if (input.chroma?.virtualBackground && input.chroma.virtualBackground !== 'none') {
-      drawVirtualBackground(ctx, rect.width, rect.height, input.chroma.virtualBackground, time);
+      drawVirtualBackground(ctx, rect.x, rect.y, rect.width, rect.height, input.chroma.virtualBackground, time);
     }
     if (video && video.readyState >= 2 && video.videoWidth > 0) {
       if (input.chroma?.enabled) {
-        const buffer = document.createElement('canvas');
-        buffer.width = Math.max(1, Math.round(rect.width));
-        buffer.height = Math.max(1, Math.round(rect.height));
-        const bctx = buffer.getContext('2d');
+        const buffer = getChromaBuffer(input.id, rect.width, rect.height);
+        const bctx = buffer.getContext('2d', { willReadFrequently: true });
         if (bctx) {
+          bctx.clearRect(0, 0, buffer.width, buffer.height);
           drawCover(bctx, video, video.videoWidth, video.videoHeight, buffer.width, buffer.height, 1);
-          applyChroma(buffer, ctx, rect.width, rect.height, input.chroma);
+          applyChroma(buffer, bctx, ctx, rect, input.chroma);
         }
       } else {
-        drawCover(ctx, video, video.videoWidth, video.videoHeight, rect.width, rect.height, 1);
+        drawCover(ctx, video, video.videoWidth, video.videoHeight, rect.width, rect.height, 1, rect.x, rect.y);
       }
     } else if (image && image.complete && image.naturalWidth > 0) {
-      drawCover(ctx, image, image.naturalWidth, image.naturalHeight, rect.width, rect.height, 1);
+      drawCover(ctx, image, image.naturalWidth, image.naturalHeight, rect.width, rect.height, 1, rect.x, rect.y);
     } else {
-      drawPlaceholder(ctx, input, rect.width, rect.height, time);
+      drawPlaceholder(ctx, input, rect.width, rect.height, time, rect.x, rect.y);
     }
   }
   ctx.restore();
+}
+
+const chromaBuffers = new Map<string, HTMLCanvasElement>();
+function getChromaBuffer(id: string, width: number, height: number): HTMLCanvasElement {
+  let buffer = chromaBuffers.get(id);
+  if (!buffer) {
+    buffer = document.createElement('canvas');
+    chromaBuffers.set(id, buffer);
+  }
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  if (buffer.width !== w || buffer.height !== h) {
+    buffer.width = w;
+    buffer.height = h;
+  }
+  return buffer;
 }
 
 export function renderInput(ctx: CanvasRenderingContext2D, input: InputDef, project: Project, w: number, h: number, time: number): void {
@@ -371,7 +409,7 @@ export function renderInput(ctx: CanvasRenderingContext2D, input: InputDef, proj
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, w, h);
   if (input.type === 'scene') {
-    drawInputToContext(ctx, input, project, w, h, time, 1, 0);
+    drawInputToContext(ctx, input, project, { x: 0, y: 0, width: w, height: h }, time, 1, 0);
   } else {
     drawInputInto(ctx, input, project, { x: 0, y: 0, width: w, height: h }, time, 1, 0);
   }
@@ -465,9 +503,3 @@ export function renderOverlay(ctx: CanvasRenderingContext2D, input: InputDef, pr
   ctx.clearRect(0, 0, w, h);
   drawInputInto(ctx, input, project, { x: 0, y: 0, width: w, height: h }, time, 1, 0);
 }
-
-export function fitRect(sourceWidth: number, sourceHeight: number, targetWidth: number, targetHeight: number): Rect {
-  return coverCrop(sourceWidth, sourceHeight, targetWidth, targetHeight);
-}
-
-export type { ReplayClip };
