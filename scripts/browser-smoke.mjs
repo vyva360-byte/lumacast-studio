@@ -28,12 +28,11 @@ function findChromium() {
 }
 
 
-const PORT = 4173;
+const PORT = 4300 + Math.floor(Math.random() * 500);
 const URL = `http://127.0.0.1:${PORT}`;
-const server = spawn('npx', ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
+const server = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: process.cwd(),
   stdio: ['ignore', 'pipe', 'pipe'],
-  shell: process.platform === 'win32',
 });
 let serverLog = '';
 server.stdout.on('data', (chunk) => { serverLog += chunk.toString(); });
@@ -51,13 +50,15 @@ const launchOptions = executablePath ? { executablePath } : {};
 let browser;
 try {
   log(`launching ${executablePath ?? 'playwright chromium'}`);
-  for (let i = 0; i < 60; i++) {
+  let ready = false;
+  for (let i = 0; i < 80; i++) {
     try {
       const response = await fetch(URL);
-      if (response.ok) break;
+      if (response.ok) { ready = true; break; }
     } catch { /* wait */ }
     await delay(250);
   }
+  if (!ready) throw new Error(`Preview server did not start: ${serverLog}`);
   browser = await chromium.launch({ ...launchOptions, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   const page = await context.newPage();
@@ -183,7 +184,7 @@ try {
   await delay(300);
 
   log('testing replay');
-  await page.getByRole('button', { name: 'Replay' }).click();
+  await page.locator('.output-buttons').getByRole('button', { name: 'Replay', exact: true }).click();
   await page.locator('.replay-modal').getByRole('button', { name: 'Capture Replay' }).click();
   await delay(2500);
   check('Replay clip is created', await page.locator('.replay-modal .clip-card').count() > 0);
@@ -210,15 +211,36 @@ try {
   await page.getByRole('button', { name: 'Output' }).click();
   const popup = await popupPromise;
   await popup.waitForLoadState('domcontentloaded');
-  check('Clean output opens', await popup.locator('video#out').count() === 1);
+  const outputState = await popup.locator('video#out').evaluate((video) => ({
+    hasStream: Boolean(video.srcObject),
+    videoTracks: video.srcObject?.getVideoTracks?.().length ?? 0,
+    audioTracks: video.srcObject?.getAudioTracks?.().length ?? 0,
+  }));
+  check('Clean output opens with Program media', outputState.hasStream && outputState.videoTracks > 0, JSON.stringify(outputState));
   await popup.close();
 
   log('testing WHIP validation');
+  await page.route('https://ingest.test/whip', (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: 'denied' }));
   await page.getByRole('button', { name: 'Stream' }).click();
   await page.locator('input[type="url"]').fill('http://insecure.example/whip');
   await page.getByRole('button', { name: 'Go Live' }).click();
   await delay(300);
   check('WHIP rejects non-HTTPS', (await page.locator('.stream-state').textContent()).toLowerCase().includes('error'));
+  await page.locator('input[type="url"]').fill('https://ingest.test/whip');
+  await page.getByRole('button', { name: 'Go Live' }).click();
+  await delay(1000);
+  const failedState = await page.locator('.stream-state').textContent();
+  check('WHIP surfaces ingest failure', failedState.includes('500') || failedState.toLowerCase().includes('rejected'), failedState);
+
+  await page.route('https://timeout.test/whip', async (route) => {
+    await delay(18000);
+    try { await route.abort(); } catch { /* closed */ }
+  });
+  await page.locator('input[type="url"]').fill('https://timeout.test/whip');
+  await page.getByRole('button', { name: 'Go Live' }).click();
+  await delay(16000);
+  const timeoutState = await page.locator('.stream-state').textContent();
+  check('WHIP times out cleanly', timeoutState.toLowerCase().includes('timed out'), timeoutState);
 
   log('checking final errors');
   check('No runtime page errors', errors.length === 0, errors.join(' | '));
