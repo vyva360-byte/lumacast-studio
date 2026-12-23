@@ -86,7 +86,7 @@ describe('project persistence', () => {
 describe('project validation', () => {
   it('rejects unsupported formats', () => {
     expect(() => parseProject('{}')).toThrow(/Unsupported/);
-    expect(() => parseProject('not json')).toThrow(/not valid/i);
+    expect(() => parseProject('not json')).toThrow(/not a valid/i);
   });
 
   it('keeps overlay slots bounded to four', () => {
