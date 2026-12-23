@@ -8,7 +8,7 @@ export function ContextMenu({ menu, onClose }: { menu: { x: number; y: number; i
   return (
     <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
       <button onClick={() => act(() => useStore.getState().setPreview(input.id))}><Eye size={13} />Preview</button>
-      <button onClick={() => act(() => useStore.getState().setProgram(input.id))}><Radio size={13} />Cut to Program</button>
+      <button onClick={() => act(() => { useStore.getState().setTransition(null); useStore.getState().setProgram(input.id); })}><Radio size={13} />Cut to Program</button>
       <button onClick={() => act(() => {
         const copy = { ...input, id: `${input.id}-copy-${Date.now()}`, name: `${input.name} Copy`, createdAt: Date.now() };
         useStore.getState().addInput(copy);

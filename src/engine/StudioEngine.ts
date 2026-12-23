@@ -11,6 +11,7 @@ interface EngineHandles {
   programRef: React.RefObject<HTMLCanvasElement | null>;
   outputRef: React.RefObject<HTMLCanvasElement | null>;
   startTransition: (toId: string, type?: TransitionType) => void;
+  cut: (toId: string) => void;
   setTransitionType: (type: TransitionType) => void;
   setTbar: (value: number) => void;
   startRecording: () => Promise<void>;
@@ -49,10 +50,15 @@ class StudioEngine {
   private outputWindow: Window | null = null;
   private outputVideo: HTMLVideoElement | null = null;
   private outputStream: MediaStream | null = null;
+  private recordingStream: MediaStream | null = null;
+  private whipStream: MediaStream | null = null;
   private whipPeer: RTCPeerConnection | null = null;
   private whipResource: string | null = null;
   private whipRun = 0;
   private whipTimer = 0;
+  private whipStatsTimer = 0;
+  private whipLastBytes = 0;
+  private whipLastStatsAt = 0;
   private transitionType: TransitionType = 'fade';
 
   constructor(programCanvas: HTMLCanvasElement, previewCanvas: HTMLCanvasElement, outputCanvas: HTMLCanvasElement) {
@@ -81,19 +87,28 @@ class StudioEngine {
     if (this.initialized) return;
     this.initialized = true;
     if (typeof window !== 'undefined') {
-      this.unsubscribe = useStore.subscribe(() => {
-        const { settings } = useStore.getState().project;
+      this.unsubscribe = useStore.subscribe((state, previous) => {
+        const { settings } = state.project;
         if (settings.width !== this.width || settings.height !== this.height) this.resize(settings.width, settings.height);
-        const project = useStore.getState().project;
-        const onAir = onAirIds(project, true);
-        for (const input of project.inputs) {
-          if (input.hasAudio) {
+        if (state.project !== previous.project) {
+          const project = state.project;
+          const onAir = onAirIds(project, true);
+          for (const input of project.inputs) {
+            if (!input.hasAudio) continue;
             const muted = input.muted || (project.settings.autoFollow && !onAir.has(input.id));
-            audioEngine.setInputState(input.id, { ...input, muted });
+            audioEngine.setInputState(input.id, { volume: input.volume, muted, solo: input.solo });
           }
+          audioEngine.setMaster(project.settings.masterVolume);
         }
-        audioEngine.setMaster(project.settings.masterVolume);
       });
+      const project = useStore.getState().project;
+      const onAir = onAirIds(project, true);
+      for (const input of project.inputs) {
+        if (!input.hasAudio) continue;
+        const muted = input.muted || (project.settings.autoFollow && !onAir.has(input.id));
+        audioEngine.setInputState(input.id, { volume: input.volume, muted, solo: input.solo });
+      }
+      audioEngine.setMaster(project.settings.masterVolume);
       this.raf = requestAnimationFrame(this.loop);
     }
   }
@@ -103,6 +118,7 @@ class StudioEngine {
     cancelAnimationFrame(this.raf);
     window.clearInterval(this.replayTimer);
     window.clearTimeout(this.whipTimer);
+    window.clearInterval(this.whipStatsTimer);
     this.recorder?.stop();
     this.stopWhip().catch(() => undefined);
     this.outputWindow?.close();
@@ -175,7 +191,10 @@ class StudioEngine {
     }
 
     this.renderOverlays(this.tctx, this.width, this.height, time);
-    this.ftbLevel = state.ftb;
+    const ftbTarget = state.ftb;
+    const ftbStep = dt * 1000 / Math.max(1, project.settings.transitionMs);
+    if (this.ftbLevel < ftbTarget) this.ftbLevel = Math.min(ftbTarget, this.ftbLevel + ftbStep);
+    else if (this.ftbLevel > ftbTarget) this.ftbLevel = Math.max(ftbTarget, this.ftbLevel - ftbStep);
     if (this.ftbLevel > 0) {
       this.tctx.fillStyle = `rgba(0,0,0,${this.ftbLevel})`;
       this.tctx.fillRect(0, 0, this.width, this.height);
@@ -192,16 +211,11 @@ class StudioEngine {
       // Keep the pop-out stream live even if the browser throttles timers.
     }
 
-    if (state.stream.status === 'onair' || state.stream.status === 'connecting') {
-      const bitrate = Math.round(this.estimateBitrate());
-      if (bitrate !== state.stream.bitrateKbps) useStore.getState().setStream({ bitrateKbps: bitrate });
-    }
-
     this.raf = requestAnimationFrame(this.loop);
   };
 
   private estimateBitrate(): number {
-    return this.recorder?.state === 'recording' ? 4200 : 0;
+    return 0;
   }
 
   private captureReplayFrame(): void {
@@ -224,8 +238,7 @@ class StudioEngine {
     if (!project.inputs.some((input) => input.id === toId)) return;
     const transitionType = type ?? this.transitionType;
     if (transitionType === 'cut' || project.programId === toId) {
-      useStore.getState().setProgram(toId);
-      useStore.getState().setPreview(toId);
+      this.cut(toId);
       return;
     }
     useStore.getState().setPreview(toId);
@@ -239,6 +252,13 @@ class StudioEngine {
       duration: project.settings.transitionMs,
       progress: 0,
     });
+  }
+
+  cut(toId: string): void {
+    if (!useStore.getState().project.inputs.some((input) => input.id === toId)) return;
+    useStore.getState().setTransition(null);
+    useStore.getState().setProgram(toId);
+    useStore.getState().setPreview(toId);
   }
 
   setTransitionType(type: TransitionType): void {
@@ -283,6 +303,7 @@ class StudioEngine {
   async startRecording(): Promise<void> {
     if (this.recorder?.state === 'recording') return;
     const stream = this.programCanvas.captureStream(useStore.getState().project.settings.fps);
+    this.recordingStream = stream;
     for (const track of audioEngine.getAudioTracks()) stream.addTrack(track);
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
       ? 'video/webm;codecs=vp9,opus'
@@ -302,6 +323,8 @@ class StudioEngine {
       link.download = `lumacast-program-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
+      this.recordingStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+      this.recordingStream = null;
       useStore.getState().toast('Program recording saved', 'success');
       useStore.getState().setRecording(false);
     };
@@ -328,7 +351,7 @@ class StudioEngine {
     canvas.height = REPLAY_HEIGHT;
     const ctx = canvas.getContext('2d', { alpha: false })!;
     const stream = canvas.captureStream(REPLAY_FPS);
-    for (const track of audioEngine.getAudioTracks()) stream.addTrack(track);
+    // Replay currently buffers Program video only; audio is intentionally not paired from the present.
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
     const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 2_500_000 });
     const chunks: Blob[] = [];
@@ -348,6 +371,7 @@ class StudioEngine {
     }, 1000 / REPLAY_FPS);
     ctx.drawImage(frames[0], 0, 0);
     const blob = await done;
+    stream.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
     const url = URL.createObjectURL(blob);
     const clip: ReplayClip = {
       id: uid('clip'),
@@ -371,17 +395,21 @@ class StudioEngine {
       useStore.getState().toast('Popup blocked. Allow pop-ups for this site and try again.', 'warn');
       return;
     }
-    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>LumaCast Output</title><style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}</style></head><body><video id="out" autoplay muted playsinline></video></body></html>`);
+    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>LumaCast Output</title><style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}</style></head><body><video id="out" autoplay playsinline></video></body></html>`);
     popup.document.close();
     const video = popup.document.getElementById('out') as HTMLVideoElement;
     const stream = this.programCanvas.captureStream(useStore.getState().project.settings.fps);
+    for (const track of audioEngine.getAudioTracks()) stream.addTrack(track);
     video.srcObject = stream;
-    video.play().catch(() => undefined);
+    video.play().catch(() => {
+      video.muted = true;
+      video.play().catch(() => undefined);
+    });
     this.outputWindow = popup;
     this.outputVideo = video;
     this.outputStream = stream;
     popup.addEventListener('beforeunload', () => {
-      stream.getTracks().forEach((track) => track.stop());
+      stream.getVideoTracks().forEach((track) => track.stop());
       if (this.outputWindow === popup) {
         this.outputWindow = null;
         this.outputVideo = null;
@@ -391,25 +419,30 @@ class StudioEngine {
   }
 
   async startWhip(endpoint: string, token: string): Promise<void> {
-    if (!/^https:\/\//i.test(endpoint)) throw new Error('WHIP endpoint must use HTTPS');
+    if (!/^https:\/\//i.test(endpoint)) {
+      await this.stopWhip();
+      throw new Error('WHIP endpoint must use HTTPS');
+    }
     await this.stopWhip();
     const run = ++this.whipRun;
     const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     this.whipPeer = peer;
     const stream = this.programCanvas.captureStream(useStore.getState().project.settings.fps);
+    this.whipStream = stream;
     for (const track of stream.getVideoTracks()) peer.addTrack(track, stream);
     for (const track of audioEngine.getAudioTracks()) peer.addTrack(track, stream);
     useStore.getState().setStream({ status: 'connecting', startedAt: Date.now(), error: null, bitrateKbps: 0 });
     const fail = (message: string) => {
       if (this.whipPeer !== peer || run !== this.whipRun) return;
+      ++this.whipRun;
       useStore.getState().setStream({ status: 'error', error: message, startedAt: null, bitrateKbps: 0 });
-      peer.close();
-      this.whipPeer = null;
+      this.closeWhip(peer);
     };
     peer.onconnectionstatechange = () => {
       if (this.whipPeer !== peer || run !== this.whipRun) return;
       if (peer.connectionState === 'connected') {
         useStore.getState().setStream({ status: 'onair', error: null });
+        this.startWhipStats(peer, run);
       } else if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
         fail('WebRTC connection failed');
       }
@@ -417,47 +450,99 @@ class StudioEngine {
     this.whipTimer = window.setTimeout(() => {
       if (run === this.whipRun && useStore.getState().stream.status === 'connecting') fail('Connection timed out after 15 seconds');
     }, 15000);
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
-    await new Promise<void>((resolve) => {
-      if (peer.iceGatheringState === 'complete') return resolve();
-      const listener = () => {
-        if (peer.iceGatheringState === 'complete') {
-          peer.removeEventListener('icegatheringstatechange', listener);
-          resolve();
-        }
-      };
-      peer.addEventListener('icegatheringstatechange', listener);
-      window.setTimeout(resolve, 5000);
-    });
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/sdp',
-        Accept: 'application/sdp',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: peer.localDescription?.sdp ?? offer.sdp ?? '',
-    });
-    if (run !== this.whipRun) return;
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`WHIP ingest rejected the offer (${response.status})${text ? `: ${text.slice(0, 140)}` : ''}`);
+    try {
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      await new Promise<void>((resolve) => {
+        if (peer.iceGatheringState === 'complete') return resolve();
+        const listener = () => {
+          if (peer.iceGatheringState === 'complete') {
+            peer.removeEventListener('icegatheringstatechange', listener);
+            resolve();
+          }
+        };
+        peer.addEventListener('icegatheringstatechange', listener);
+        window.setTimeout(resolve, 5000);
+      });
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/sdp',
+          Accept: 'application/sdp',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: peer.localDescription?.sdp ?? offer.sdp ?? '',
+      });
+      if (run !== this.whipRun) return;
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(`WHIP ingest rejected the offer (${response.status})${text ? `: ${text.slice(0, 140)}` : ''}`);
+      }
+      const answer = await response.text();
+      if (run !== this.whipRun) return;
+      await peer.setRemoteDescription({ type: 'answer', sdp: answer });
+      this.whipResource = response.headers.get('Location');
+    } catch (error) {
+      if (run === this.whipRun) {
+        const message = error instanceof Error ? error.message : 'Could not start WHIP stream';
+        useStore.getState().setStream({ status: 'error', error: message, startedAt: null, bitrateKbps: 0 });
+        this.closeWhip(peer);
+      }
+      throw error;
     }
-    const answer = await response.text();
-    if (run !== this.whipRun) return;
-    await peer.setRemoteDescription({ type: 'answer', sdp: answer });
-    this.whipResource = response.headers.get('Location');
+  }
+
+  private closeWhip(peer: RTCPeerConnection): void {
+    if (this.whipPeer === peer) this.whipPeer = null;
+    peer.getSenders().forEach((sender) => {
+      if (sender.track?.kind === 'video') {
+        try { sender.track.stop(); } catch { /* already stopped */ }
+      }
+    });
+    try { peer.close(); } catch { /* already closed */ }
+    this.whipStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    this.whipStream = null;
+    window.clearInterval(this.whipStatsTimer);
+    this.whipStatsTimer = 0;
+  }
+
+  private startWhipStats(peer: RTCPeerConnection, run: number): void {
+    window.clearInterval(this.whipStatsTimer);
+    this.whipLastBytes = 0;
+    this.whipLastStatsAt = performance.now();
+    this.whipStatsTimer = window.setInterval(async () => {
+      if (run !== this.whipRun || this.whipPeer !== peer) {
+        window.clearInterval(this.whipStatsTimer);
+        return;
+      }
+      try {
+        const stats = await peer.getStats();
+        let bytes = 0;
+        stats.forEach((report) => {
+          if (report.type === 'outbound-rtp') bytes += Number((report as RTCStats & { bytesSent?: number }).bytesSent ?? 0);
+        });
+        const now = performance.now();
+        const elapsed = (now - this.whipLastStatsAt) / 1000;
+        if (elapsed > 0 && this.whipLastBytes > 0 && bytes >= this.whipLastBytes) {
+          const kbps = Math.round(((bytes - this.whipLastBytes) * 8) / elapsed / 1000);
+          if (useStore.getState().stream.bitrateKbps !== kbps) useStore.getState().setStream({ bitrateKbps: kbps });
+        }
+        this.whipLastBytes = bytes;
+        this.whipLastStatsAt = now;
+      } catch { /* stats unavailable */ }
+    }, 2000);
   }
 
   async stopWhip(): Promise<void> {
     ++this.whipRun;
     window.clearTimeout(this.whipTimer);
+    window.clearInterval(this.whipStatsTimer);
     const peer = this.whipPeer;
     this.whipPeer = null;
-    if (peer) {
-      peer.getSenders().forEach((sender) => { try { sender.track?.stop(); } catch { /* already stopped */ } });
-      peer.close();
+    if (peer) this.closeWhip(peer);
+    else {
+      this.whipStream?.getVideoTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+      this.whipStream = null;
     }
     if (this.whipResource) {
       try {
@@ -497,6 +582,7 @@ export function useStudioEngine(): EngineHandles {
   }, []);
 
   const startTransition = useCallback((toId: string, type?: TransitionType) => engineRef.current?.startTransition(toId, type), []);
+  const cut = useCallback((toId: string) => engineRef.current?.cut(toId), []);
   const setTransitionType = useCallback((type: TransitionType) => engineRef.current?.setTransitionType(type), []);
   const setTbar = useCallback((value: number) => engineRef.current?.setTbar(value), []);
   const startRecording = useCallback(async () => { await engineRef.current?.startRecording(); }, []);
@@ -506,7 +592,7 @@ export function useStudioEngine(): EngineHandles {
   const startWhip = useCallback(async (endpoint: string, token: string) => { await engineRef.current?.startWhip(endpoint, token); }, []);
   const stopWhip = useCallback(async () => { await engineRef.current?.stopWhip(); }, []);
 
-  return { previewRef, programRef, outputRef, startTransition, setTransitionType, setTbar, startRecording, stopRecording, captureReplay, openCleanOutput, startWhip, stopWhip };
+  return { previewRef, programRef, outputRef, startTransition, cut, setTransitionType, setTbar, startRecording, stopRecording, captureReplay, openCleanOutput, startWhip, stopWhip };
 }
 
 export function useOnAir(includeAudio = false): Set<string> {

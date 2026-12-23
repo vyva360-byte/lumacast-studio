@@ -10,12 +10,16 @@ interface Channel {
   analyser: AnalyserNode;
   source?: AudioNode;
   stream?: MediaStream;
+  volume: number;
+  muted: boolean;
+  solo: boolean;
 }
 
 class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private masterAnalyser: AnalyserNode | null = null;
+  private masterDestination: MediaStreamAudioDestinationNode | null = null;
   private channels = new Map<string, Channel>();
   private mutedIds = new Set<string>();
   private soloIds = new Set<string>();
@@ -45,7 +49,7 @@ class AudioEngine {
     analyser.fftSize = 256;
     gain.connect(analyser);
     analyser.connect(this.master!);
-    const channel: Channel = { id, gain, analyser };
+    const channel: Channel = { id, gain, analyser, volume: 1, muted: false, solo: false };
     this.channels.set(id, channel);
     this.applyGain(id);
     return channel;
@@ -86,20 +90,19 @@ class AudioEngine {
     if (!channel || !this.ctx) return;
     const soloActive = this.soloIds.size > 0;
     const audible = soloActive ? this.soloIds.has(id) : !this.mutedIds.has(id);
-    const target = audible ? 1 : 0;
+    const target = audible ? clampVolume(channel.volume) : 0;
     channel.gain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
   }
 
   setInputState(id: string, state: { volume: number; muted: boolean; solo: boolean }): void {
     const ctx = this.ensure();
     const channel = this.ensureChannel(id);
+    channel.volume = clampVolume(state.volume);
+    channel.muted = state.muted;
+    channel.solo = state.solo;
     if (state.muted) this.mutedIds.add(id); else this.mutedIds.delete(id);
     if (state.solo) this.soloIds.add(id); else this.soloIds.delete(id);
-    const soloActive = this.soloIds.size > 0;
-    const audible = soloActive ? this.soloIds.has(id) : !this.mutedIds.has(id);
-    const target = audible ? clampVolume(state.volume) : 0;
-    channel.gain.gain.setTargetAtTime(target, ctx.currentTime, 0.015);
-    for (const other of this.channels.keys()) if (other !== id) this.applyGain(other);
+    for (const channelId of this.channels.keys()) this.applyGain(channelId);
   }
 
   setMaster(volume: number): void {
@@ -119,9 +122,11 @@ class AudioEngine {
 
   streamDestination(): MediaStreamAudioDestinationNode {
     const ctx = this.ensure();
-    const dest = ctx.createMediaStreamDestination();
-    this.master!.connect(dest);
-    return dest;
+    if (!this.masterDestination) {
+      this.masterDestination = ctx.createMediaStreamDestination();
+      this.master!.connect(this.masterDestination);
+    }
+    return this.masterDestination;
   }
 
   getAudioTracks(): MediaStreamTrack[] {

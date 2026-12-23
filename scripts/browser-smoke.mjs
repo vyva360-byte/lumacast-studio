@@ -138,11 +138,11 @@ try {
 
   log('testing ftb');
   await page.locator('.ftb-btn').click();
-  await delay(150);
+  await delay(900);
   const ftbPixels = await canvasStats('Program output canvas');
   check('Fade to black darkens program', ftbPixels.nonBlackRatio < 0.05, JSON.stringify(ftbPixels));
   await page.locator('.ftb-btn').click();
-  await delay(150);
+  await delay(900);
 
   log('testing scene');
   await page.locator('.scene-card', { hasText: 'Talk Show' }).click();
@@ -190,6 +190,8 @@ try {
   await page.locator('.replay-modal .clip-card').first().getByRole('button', { name: 'Play replay' }).click();
   await delay(300);
   check('Replay inserts an input', await page.locator('.input-card', { hasText: 'Replay' }).count() > 0);
+  await page.locator('.replay-modal .modal-header .icon-btn').click();
+  await delay(200);
 
   log('testing save/open');
   const saveDownload = page.waitForEvent('download', { timeout: 10000 });

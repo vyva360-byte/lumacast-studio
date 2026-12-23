@@ -27,9 +27,6 @@ export function AudioStrip({ input, onAir }: { input: InputDef; onAir: boolean }
     frame.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame.current);
   }, [input.id]);
-  useEffect(() => {
-    audioEngine.setInputState(input.id, { volume: input.volume, muted: effectiveMuted, solo: input.solo });
-  }, [effectiveMuted, input.id, input.solo, input.volume]);
   return (
     <div className={`audio-strip ${onAir ? 'on-air' : ''}`}>
       <div className="strip-top">

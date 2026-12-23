@@ -22,7 +22,7 @@ export function Monitors({ engine }: MonitorsProps) {
   };
   const doCut = () => {
     if (!project.previewId) return;
-    useStore.getState().setProgram(project.previewId);
+    engine.cut(project.previewId);
   };
   const tbarValue = transition?.manual ? transition.progress : transition ? transition.progress : 0;
 

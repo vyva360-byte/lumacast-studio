@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useStore } from '../state/store';
 import { useStudioEngine } from '../engine/StudioEngine';
 import { Circle, Play, Download, Trash2, Film } from 'lucide-react';
-import { formatBytes } from '../lib/utils';
+import { formatBytes, uid } from '../lib/utils';
+import type { InputDef } from '../types';
 
 export function ReplayPanel({ engine, modal = false, onClose }: { engine: ReturnType<typeof useStudioEngine>; modal?: boolean; onClose?: () => void }) {
   const clips = useStore((state) => state.clips);
@@ -40,20 +41,19 @@ export function ReplayPanel({ engine, modal = false, onClose }: { engine: Return
             </div>
             <div className="clip-actions">
               <button className="icon-btn" title="Play replay" onClick={() => {
-                useStore.getState().addInput({
-                  id: `replay-${clip.id}`,
+                const input: InputDef = {
+                  id: uid('replay'),
                   name: clip.name,
                   type: 'replay',
                   volume: 0.9,
                   muted: false,
                   solo: false,
-                  hasAudio: true,
+                  hasAudio: false,
+                  loop: false,
                   createdAt: Date.now(),
-                });
-                const input = useStore.getState().project.inputs[useStore.getState().project.inputs.length - 1];
-                if (input) {
-                  import('../lib/media').then(({ attachMedia }) => attachMedia(input, clip.blob));
-                }
+                };
+                useStore.getState().addInput(input);
+                import('../lib/media').then(({ attachMedia }) => attachMedia(input, clip.blob));
               }}><Play size={13} /></button>
               <button className="icon-btn" title="Download clip" onClick={() => {
                 const a = document.createElement('a');

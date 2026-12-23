@@ -11,6 +11,7 @@ export function MediaRestorer() {
       for (const input of project.inputs) {
         if (!input.assetId || cancelled) continue;
         await attachMediaById(input).catch(() => undefined);
+        if (cancelled) return;
       }
     };
     void restore();

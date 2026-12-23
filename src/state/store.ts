@@ -93,9 +93,14 @@ export const useStore = create<StoreState>((set, get) => ({
   setTransition: (transition) => set({ transition }),
   setFtb: (ftb) => set({ ftb }),
   setRecording: (recording) => set({ recording, recordingStartedAt: recording ? Date.now() : null }),
-  addClip: (clip) => set((state) => ({
-    clips: [clip, ...state.clips].slice(0, 12),
-  })),
+  addClip: (clip) => set((state) => {
+    const keep = [clip, ...state.clips].slice(0, 12);
+    const keepIds = new Set(keep.map((item) => item.id));
+    for (const old of state.clips) {
+      if (!keepIds.has(old.id) && old.url) URL.revokeObjectURL(old.url);
+    }
+    return { clips: keep };
+  }),
   removeClip: (id) => set((state) => {
     const clip = state.clips.find((item) => item.id === id);
     if (clip?.url) URL.revokeObjectURL(clip.url);
@@ -139,13 +144,14 @@ export const useStore = create<StoreState>((set, get) => ({
     get().toast('Project saved', 'success');
   },
   openProject: (raw) => {
-    clearAllMedia();
     const project = normalizeProject(parseProject(raw));
+    clearAllMedia();
     set({ project, selectedInputId: null, historyPast: [], historyFuture: [], transition: null, ftb: 0 });
     get().toast('Project opened', 'success');
   },
   addInput: (input) => {
     const project = get().project;
+    if (project.inputs.some((item) => item.id === input.id)) return;
     const next = { ...project, inputs: [...project.inputs, input], updatedAt: Date.now() };
     get().setProject(next, true);
     get().selectInput(input.id);
@@ -155,6 +161,9 @@ export const useStore = create<StoreState>((set, get) => ({
     const input = project.inputs.find((item) => item.id === id);
     if (!input) return;
     clearMedia(id);
+    if (input.assetId && !project.inputs.some((item) => item.id !== id && item.assetId === input.assetId)) {
+      void import('../lib/idb').then(({ deleteAsset }) => deleteAsset(input.assetId)).catch(() => undefined);
+    }
     const scenes = project.scenes.filter((scene) => scene.id !== id);
     const inputs = project.inputs.filter((item) => item.id !== id).map((item) => item);
     const ids = new Set(inputs.map((item) => item.id));
