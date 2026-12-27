@@ -1,0 +1,11 @@
+steps:
+  - label: "Typecheck, unit tests, build and browser smoke"
+    key: check
+    timeout_in_minutes: 25
+    command: "npm ci && npm run typecheck && npm test && npm run build && npx playwright install --with-deps chromium && npm run test:browser"
+    plugins:
+      - docker#v5.15.0:
+          image: "node:22-bookworm"
+          workdir: /workdir
+          ipc: host
+          shm-size: 1gb

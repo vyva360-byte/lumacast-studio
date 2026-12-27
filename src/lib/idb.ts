@@ -43,10 +43,11 @@ export async function getAsset(id: string): Promise<Blob | null> {
 
 export async function deleteAsset(id: string): Promise<void> {
   const db = await openDb();
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).delete(id);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Could not delete media'));
+    tx.onabort = () => reject(tx.error ?? new Error('Could not delete media'));
   });
 }

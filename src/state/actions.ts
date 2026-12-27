@@ -350,7 +350,7 @@ async function addMediaEntries(entries: MediaEntry[]): Promise<void> {
     } catch (err) {
       useStudio.getState().updateInput(input.id, { loadError: true }, false);
       toast(`Could not open ${file.name}: ${humanError(err)}`, 'error');
-      if (savedToDisk && input.assetId) void deleteAsset(input.assetId);
+      if (savedToDisk && input.assetId) void deleteAsset(input.assetId).catch(() => undefined);
     }
   }
   if (added > 0) {
@@ -451,7 +451,8 @@ export function removeInput(id: string): void {
   }
   detachMedia(id);
   store.removeInput(id);
-  // The stored asset stays in IndexedDB so Undo can restore this input. Unused assets are ignored on project open.
+  // The stored asset stays in IndexedDB while Undo or Redo can restore this input.
+  // The store deletes it once it drops out of the undo/redo history.
   toast(`${input.name} removed.`, 'info');
 }
 

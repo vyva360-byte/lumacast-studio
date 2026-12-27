@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { sweepRemovedAssets, trackRemovedAssets } from '../lib/assetCleanup';
 import { cleanProjectReferences } from '../lib/project';
 import { createSeedProject } from './seed';
 import type {
@@ -105,6 +106,7 @@ export const useStudio = create<StudioStore>((set, get) => {
       past: [...s.past.slice(-(HISTORY_LIMIT - 1)), snapshot],
       future: [],
     }));
+    sweepRemovedAssets(get());
   };
 
   return {
@@ -187,6 +189,7 @@ export const useStudio = create<StudioStore>((set, get) => {
     removeInput: (id) => {
       if (!get().project.inputs.some((input) => input.id === id)) return;
       remember();
+      const before = get().project;
       set((s) => {
         const remaining = s.project.inputs.filter((i) => i.id !== id);
         const project: Project = {
@@ -206,6 +209,7 @@ export const useStudio = create<StudioStore>((set, get) => {
           selectedId: s.selectedId === id ? null : s.selectedId,
         };
       });
+      trackRemovedAssets(before, get());
     },
 
     updateInput: (id, patch, recordHistory = true) => {
@@ -322,6 +326,7 @@ export const useStudio = create<StudioStore>((set, get) => {
         future: [structuredClone(state.project), ...state.future].slice(0, HISTORY_LIMIT),
         selectedId: project.inputs.some((input) => input.id === state.selectedId) ? state.selectedId : project.previewId,
       });
+      trackRemovedAssets(state.project, get());
     },
 
     redo: () => {
@@ -336,11 +341,13 @@ export const useStudio = create<StudioStore>((set, get) => {
         future: state.future.slice(1),
         selectedId: project.inputs.some((input) => input.id === state.selectedId) ? state.selectedId : project.previewId,
       });
+      trackRemovedAssets(state.project, get());
     },
 
     resetHistory: () => {
       forgetCoalesce();
       set({ past: [], future: [] });
+      sweepRemovedAssets(get());
     },
 
     resetAll: () => {
@@ -363,6 +370,10 @@ export const useStudio = create<StudioStore>((set, get) => {
         past: [],
         future: [],
       });
+      sweepRemovedAssets(get());
     },
   };
 });
+
+// Finish cleanup for media that was removed before a page reload cleared the in-memory history.
+sweepRemovedAssets(useStudio.getState());

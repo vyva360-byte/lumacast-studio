@@ -42,7 +42,7 @@ npm run build
 npm run preview
 ```
 
-Other scripts: `npm run typecheck`, `npm test`, and `npm run test:browser` (a Playwright smoke test; run `npm run build` first and install Chromium once with `npx playwright install chromium`). The GitHub Actions workflow in `.github/workflows/ci.yml` runs typecheck, unit tests, build, and the browser smoke test on pushes to `main` and `freebuff/**` branches, pull requests, and manual runs.
+Other scripts: `npm run typecheck`, `npm test`, and `npm run test:browser` (a Playwright smoke test; run `npm run build` first and install Chromium once with `npx playwright install chromium`). The Buildkite pipeline in `.buildkite/pipeline.yml` runs typecheck, unit tests, build, and the browser smoke test in a Node 22 container. Branch and pull request triggers are set in the Buildkite pipeline settings.
 
 Camera and screen capture need `http://localhost` or HTTPS. Use a current Chromium browser (Chrome or Edge) for the widest codec support.
 
@@ -99,7 +99,7 @@ Other browser limits to know:
 - **Background tabs** may throttle timers and rendering. Keep the studio tab visible while recording or live.
 - **Replay** keeps the latest 30 seconds at 10 fps, uses more memory as it fills, and is cleared on reload. Clips have no audio.
 - **File inputs** live in this browser's IndexedDB asset store. A project opened in a different browser or profile reports missing assets instead of failing.
-- **Undo history** is kept in memory for the current session (up to 60 steps) and resets when a project is opened or the demo production is loaded. Removed media stays in the local asset store so Undo can reload it. A restored camera or screen input needs its capture started again, and a removed replay input returns offline because replay clips are session-only.
+- **Undo history** is kept in memory for the current session (up to 60 steps) and resets when a project is opened or the demo production is loaded. Removed media stays in the local asset store while Undo or Redo can bring it back, then is deleted when it drops out of the undo/redo history. If the page reloads while removed media is still waiting in history, the cleanup finishes on the next load. A saved project file that still references media you removed and let leave history opens with that media missing. Media that belongs to the open project stays in the store when another project is opened, so saved project files can reopen it in the same browser. A restored camera or screen input needs its capture started again, and a removed replay input returns offline because replay clips are session-only.
 - **Camera and screen capture** need permission and a secure page. Screen capture stops if the user selects “Stop sharing” in the browser.
 - **Layout** is designed for desktop control-room screens. Narrow windows stack the dock under the stage and allow scrolling.
 
@@ -131,6 +131,8 @@ docs/
   REA_EVIDENCE.md            Research method, public sources, implementation map, QA notes
   screenshot.png             Studio screenshot
 public/demo/                 Original demo still images and favicon
+.buildkite/
+  pipeline.yml               Buildkite CI: typecheck, unit tests, build, browser smoke
 ```
 
 The compositor renders every source into off-screen 16:9 canvases, then composites Preview and Program into registered display canvases. Transitions are computed per frame from captured source baselines, so overlays stay above an in-flight transition. Audio nodes are created once and reconnected by input id; master output feeds both the on-page analyser and the MediaStream destination used by recording and WHIP.
@@ -141,9 +143,9 @@ The compositor renders every source into off-screen 16:9 canvases, then composit
 npm test
 ```
 
-The unit suite (22 tests) covers project save/load round trips, interchange with the earlier `main` build (virtual demo, scene layer names, custom boxes, lower-third, ticker, ident tagline and scoreboard label titles, chroma, overlays, settings), legacy raw project files, live-only and asset-less source cleanup, reference repair, undo/redo history, coalescing and live bus/overlay preservation, deck filtering and search, and Follow Program on-air resolution.
+The unit suite (27 tests) covers project save/load round trips, interchange with the earlier `main` build (virtual demo, scene layer names, custom boxes, lower-third, ticker, ident tagline and scoreboard label titles, chroma, overlays, settings), legacy raw project files, live-only and asset-less source cleanup, reference repair, undo/redo history, coalescing and live bus/overlay preservation, stored-media cleanup after removed inputs leave undo/redo history, deck filtering and search, and Follow Program on-air resolution.
 
-The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 20 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Save and Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main file, Clean output with pop-out, and WHIP form validation plus a mocked HTTP 500 rejection. The GitHub Actions workflow runs it together with typecheck, unit tests, and build. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
+The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 22 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Save and Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main file, Clean output with pop-out, WHIP form validation plus a mocked HTTP 500 rejection, IndexedDB cleanup of removed media after it leaves undo/redo history, and cleanup after a reload clears history. The Buildkite pipeline runs it together with typecheck, unit tests, and build. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
 
 ## License
 

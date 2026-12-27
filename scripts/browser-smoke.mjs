@@ -159,6 +159,42 @@ async function dispatchFileDrop(page) {
   });
 }
 
+async function storedAssetKeys(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-assets', 1);
+        request.onupgradeneeded = () => {
+          if (!request.result.objectStoreNames.contains('assets')) request.result.createObjectStore('assets');
+        };
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('assets', 'readonly');
+          const keys = tx.objectStore('assets').getAllKeys();
+          keys.onerror = () => reject(keys.error);
+          keys.onsuccess = () => {
+            db.close();
+            resolve(keys.result.map((key) => String(key)));
+          };
+        };
+      }),
+  );
+}
+
+async function solidPngBytes(page, fill) {
+  return page.evaluate(async (color) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 48;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 48, 48);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  }, fill);
+}
+
 async function main() {
   const distIndex = path.join(root, 'dist', 'index.html');
   if (!existsSync(distIndex)) {
@@ -436,20 +472,7 @@ async function main() {
   });
 
   await step('dropping an image file adds a ready image input', async () => {
-    const pngBytes = await page.evaluate(async () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 64;
-      canvas.height = 64;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#c8f560';
-      ctx.fillRect(0, 0, 64, 64);
-      ctx.fillStyle = '#0e1720';
-      ctx.beginPath();
-      ctx.arc(32, 32, 20, 0, Math.PI * 2);
-      ctx.fill();
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      return Array.from(new Uint8Array(await blob.arrayBuffer()));
-    });
+    const pngBytes = await solidPngBytes(page, '#c8f560');
     const before = (await tileNames(page)).length;
     await dispatchFileDragStart(page, 'Dropped Logo.png', 'image/png', pngBytes);
     assert(await page.locator('.app-shell').evaluate((el) => el.classList.contains('is-dragging')), 'Drag overlay should show while a file is dragged over the window');
@@ -787,6 +810,83 @@ async function main() {
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
     await page.unroute('**/whip-smoke');
+  });
+
+  await step('removed media is deleted from IndexedDB after it leaves undo/redo history', async () => {
+    const keysBefore = await storedAssetKeys(page);
+    const pngBytes = await solidPngBytes(page, '#38bdf8');
+    await dispatchFileDragStart(page, 'Cleanup Logo.png', 'image/png', pngBytes);
+    await dispatchFileDrop(page);
+    await waitForTileReady(page, 'Cleanup Logo');
+
+    let addedKeys = [];
+    for (let i = 0; i < 40 && addedKeys.length === 0; i += 1) {
+      addedKeys = (await storedAssetKeys(page)).filter((key) => !keysBefore.includes(key));
+      if (addedKeys.length === 0) await page.waitForTimeout(100);
+    }
+    assert(addedKeys.length === 1, `Expected one new stored asset key, saw ${addedKeys.length}`);
+    const assetKey = addedKeys[0];
+
+    await page.getByRole('button', { name: 'Undo last edit' }).click();
+    await page.waitForFunction(() => !document.querySelector('.input-tile[aria-label^="Cleanup Logo."]'));
+    assert((await storedAssetKeys(page)).includes(assetKey), 'Undone media should stay in IndexedDB while Redo can restore it');
+
+    // A new edit replaces the redo branch, so the snapshot that holds the media leaves history.
+    await page.locator('input[aria-label="Production name"]').fill('Earlier Import Cleanup');
+    let deleted = false;
+    for (let i = 0; i < 40 && !deleted; i += 1) {
+      deleted = !(await storedAssetKeys(page)).includes(assetKey);
+      if (!deleted) await page.waitForTimeout(100);
+    }
+    assert(deleted, 'Removed media should be deleted from IndexedDB once it leaves undo/redo history');
+    assert(!(await page.getByRole('button', { name: 'Redo last undone edit' }).isEnabled()), 'Redo should be disabled after the new edit');
+  });
+
+  await step('removed media left in history is cleaned from IndexedDB after a reload', async () => {
+    const keysBefore = await storedAssetKeys(page);
+    const pngBytes = await solidPngBytes(page, '#f472b6');
+    await dispatchFileDragStart(page, 'Reload Cleanup.png', 'image/png', pngBytes);
+    await dispatchFileDrop(page);
+    await waitForTileReady(page, 'Reload Cleanup');
+
+    let addedKeys = [];
+    for (let i = 0; i < 40 && addedKeys.length === 0; i += 1) {
+      addedKeys = (await storedAssetKeys(page)).filter((key) => !keysBefore.includes(key));
+      if (addedKeys.length === 0) await page.waitForTimeout(100);
+    }
+    assert(addedKeys.length === 1, `Expected one new stored asset key before reload, saw ${addedKeys.length}`);
+    const assetKey = addedKeys[0];
+
+    await page.getByRole('button', { name: 'Remove input' }).click();
+    await page.waitForFunction(() => !document.querySelector('.input-tile[aria-label^="Reload Cleanup."]'));
+    assert((await storedAssetKeys(page)).includes(assetKey), 'Removed media should stay in IndexedDB while Undo can restore it');
+    const pendingBefore = (await page.evaluate(() => localStorage.getItem('lumacast-removed-assets'))) ?? '';
+    assert(pendingBefore.includes(assetKey), 'Pending cleanup should be saved so a reload can finish it');
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.app-shell');
+    await page.waitForFunction(
+      (selector) => {
+        const canvas = document.querySelector(selector);
+        return canvas instanceof HTMLCanvasElement && canvas.width >= 320 && canvas.height >= 180;
+      },
+      PROGRAM,
+      { timeout: 15000 },
+    );
+    assert((await page.locator('input[aria-label="Production name"]').inputValue()) === 'Evening Edition', 'Reload should start a fresh session');
+
+    let deleted = false;
+    for (let i = 0; i < 40 && !deleted; i += 1) {
+      const keys = await storedAssetKeys(page);
+      const pendingAfter = (await page.evaluate(() => localStorage.getItem('lumacast-removed-assets'))) ?? '';
+      deleted = !keys.includes(assetKey) && !pendingAfter.includes(assetKey);
+      if (!deleted) await page.waitForTimeout(100);
+    }
+    assert(deleted, 'Removed media still awaiting Undo should be deleted after a reload clears history');
+    const keysAfter = await storedAssetKeys(page);
+    for (const key of keysBefore) {
+      assert(keysAfter.includes(key), `Saved project asset ${key} should stay in IndexedDB after reload cleanup`);
+    }
   });
 
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
