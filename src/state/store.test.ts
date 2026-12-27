@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteAsset } from '../lib/idb';
+import { resolveOutput2 } from '../lib/outputs';
 import { useStudio } from './store';
 import type { InputDef } from '../types';
 
@@ -179,6 +180,58 @@ describe('undo and redo history', () => {
     useStudio.getState().resetAll();
     expect(useStudio.getState().past).toHaveLength(0);
     expect(useStudio.getState().future).toHaveLength(0);
+  });
+});
+
+describe('Release 1.1 mixer, Output 2 and multiview state', () => {
+  it('undoes channel audio edits and keeps view toggles out of history', () => {
+    const store = useStudio.getState();
+    const pad = store.project.inputs.find((input) => input.name === 'Control Room Pad')!;
+    store.updateInput(pad.id, (input) => ({
+      ...input,
+      audio: {
+        gainDb: 6,
+        eq: { low: 3, mid: 0, high: 0 },
+        compressor: { enabled: true, threshold: -30, ratio: 6 },
+        gate: { enabled: false, threshold: -45, releaseMs: 200 },
+        routing: { master: true, a: true, b: false },
+      },
+    }));
+    expect(useStudio.getState().project.inputs.find((input) => input.id === pad.id)?.audio?.gainDb).toBe(6);
+    expect(useStudio.getState().past).toHaveLength(1);
+
+    useStudio.getState().setSettings({ audioBuses: { aVolume: 0.6, bVolume: 0.82, headphoneVolume: 0.7, headphoneCue: 'a' } });
+    expect(useStudio.getState().past).toHaveLength(2);
+    expect(useStudio.getState().project.settings.audioBuses?.headphoneCue).toBe('a');
+
+    // View switches are live actions, not edits.
+    useStudio.getState().toggleMultiview();
+    expect(useStudio.getState().multiviewOpen).toBe(true);
+    expect(useStudio.getState().past).toHaveLength(2);
+    useStudio.getState().toggleMultiview();
+    expect(useStudio.getState().multiviewOpen).toBe(false);
+
+    useStudio.getState().undo();
+    expect(useStudio.getState().project.settings.audioBuses).toBeUndefined();
+    expect(useStudio.getState().project.inputs.find((input) => input.id === pad.id)?.audio?.gainDb).toBe(6);
+    useStudio.getState().undo();
+    expect(useStudio.getState().project.inputs.find((input) => input.id === pad.id)?.audio).toBeUndefined();
+    useStudio.getState().redo();
+    expect(useStudio.getState().project.inputs.find((input) => input.id === pad.id)?.audio?.routing.a).toBe(true);
+
+    useStudio.getState().toggleMultiview();
+    useStudio.getState().resetAll();
+    expect(useStudio.getState().multiviewOpen).toBe(false);
+  });
+
+  it('resets Output 2 to Program when its input is removed', () => {
+    const store = useStudio.getState();
+    store.setSettings({ output2: { source: 'input', inputId: 'demo-wide' } });
+    expect(useStudio.getState().project.settings.output2).toEqual({ source: 'input', inputId: 'demo-wide' });
+    store.removeInput('demo-wide');
+    const project = useStudio.getState().project;
+    expect(project.settings.output2).toEqual({ source: 'program' });
+    expect(resolveOutput2(project.settings, project.inputs)).toEqual({ source: 'program' });
   });
 });
 

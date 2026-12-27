@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSeedProject } from '../state/seed';
-import type { InputDef, Project } from '../types';
+import type { ChannelAudio, InputDef, Project } from '../types';
 import { parseProjectFile, serializeProject } from './project';
 import { collectOnAirIds } from './utils';
 
@@ -318,6 +318,131 @@ describe('parseProjectFile validation', () => {
     expect(project.inputs[1].sceneLayers).toEqual([{ inputId: 'a', preset: 'half-left', opacity: 1 }]);
     expect(project.overlays).toEqual([null, 'b', null, null]);
     expect(project.overlayActive).toEqual([false, true, false, false]);
+  });
+});
+
+describe('optional Release 1.1 audio, bus and Output 2 fields', () => {
+  const fullAudio: ChannelAudio = {
+    gainDb: 6,
+    eq: { low: 3, mid: -2, high: 4.5 },
+    compressor: { enabled: true, threshold: -30, ratio: 6 },
+    gate: { enabled: true, threshold: -55, releaseMs: 300 },
+    routing: { master: true, a: true, b: false },
+  };
+
+  it('omits the new fields from saved files when nothing changed', () => {
+    const raw = serializeProject(createSeedProject());
+    const file = JSON.parse(raw);
+    expect(file.project.settings.transitionMs).toBe(700);
+    expect(file.project.settings.audioBuses).toBeUndefined();
+    expect(file.project.settings.output2).toBeUndefined();
+    expect(file.project.inputs.every((input: Record<string, unknown>) => !('audio' in input))).toBe(true);
+
+    const reopened = parseProjectFile(raw);
+    expect(reopened.settings.audioBuses).toBeUndefined();
+    expect(reopened.settings.output2).toBeUndefined();
+    expect(reopened.inputs.every((input) => input.audio === undefined)).toBe(true);
+    expect(reopened.settings).toMatchObject({ width: 1280, height: 720, fps: 30, transitionDurationMs: 700 });
+  });
+
+  it('keeps channel audio, buses and Output 2 through save and open beside earlier-build fields', () => {
+    const seed = createSeedProject();
+    const pad = seed.inputs.find((input) => input.name === 'Control Room Pad');
+    expect(pad).toBeTruthy();
+    const project: Project = {
+      ...seed,
+      inputs: seed.inputs.map((input) => (input.id === pad!.id ? { ...input, audio: fullAudio } : input)),
+      settings: {
+        ...seed.settings,
+        audioBuses: { aVolume: 0.6, bVolume: 0.82, headphoneVolume: 0.7, headphoneCue: 'a' },
+        output2: { source: 'input', inputId: 'demo-wide' },
+      },
+    };
+
+    const raw = serializeProject(project);
+    const file = JSON.parse(raw);
+    const exported = file.project;
+    expect(file.format).toBe('lumacast');
+    expect(file.version).toBe(1);
+    // Fields the earlier build reads are still in place.
+    expect(exported.settings.transitionMs).toBe(700);
+    expect(exported.settings.width).toBe(1280);
+    expect(exported.overlays[0]).toEqual({ id: 'overlay-1', inputId: 'title-lower', active: true });
+    expect(exported.inputs.every((input: { type: string }) => EARLIER_INPUT_TYPES.includes(input.type))).toBe(true);
+    // Extra fields ride along for this version.
+    expect(exported.settings.audioBuses).toEqual(project.settings.audioBuses);
+    expect(exported.settings.output2).toEqual({ source: 'input', inputId: 'demo-wide' });
+    expect(exported.inputs.find((input: { id: string }) => input.id === pad!.id).audio).toEqual(fullAudio);
+
+    const reopened = parseProjectFile(raw);
+    expect(reopened.inputs.find((input) => input.id === pad!.id)?.audio).toEqual(fullAudio);
+    expect(reopened.settings.audioBuses).toEqual(project.settings.audioBuses);
+    expect(reopened.settings.output2).toEqual({ source: 'input', inputId: 'demo-wide' });
+    expect(reopened.inputs.filter((input) => input.audio !== undefined)).toHaveLength(1);
+  });
+
+  it('clamps out-of-range audio and bus values from a hand-edited file', () => {
+    const raw = {
+      format: 'lumacast',
+      version: 1,
+      project: {
+        name: 'Hand edited',
+        inputs: [
+          {
+            id: 'demo-a',
+            type: 'demo',
+            name: 'Feed A',
+            demoKind: 'wide',
+            hasAudio: true,
+            volume: 1,
+            muted: false,
+            audio: {
+              gainDb: 99,
+              eq: { low: -40, mid: 20, high: 2.345 },
+              compressor: { enabled: true, threshold: -120, ratio: 500 },
+              gate: { enabled: 'yes', threshold: 12, releaseMs: 99999 },
+              routing: { master: false, a: 'yes', b: true },
+            },
+          },
+          { id: 'demo-b', type: 'demo', name: 'Feed B', demoKind: 'bars' },
+        ],
+        programId: 'demo-a',
+        previewId: 'demo-b',
+        settings: {
+          audioBuses: { aVolume: 5, bVolume: -2, headphoneVolume: 3, headphoneCue: 'c' },
+          output2: { source: 'preview', inputId: 'ignored' },
+        },
+      },
+    };
+    const project = parseProjectFile(JSON.stringify(raw));
+    expect(project.inputs[0].audio).toEqual({
+      gainDb: 24,
+      eq: { low: -15, mid: 15, high: 2.35 },
+      compressor: { enabled: true, threshold: -60, ratio: 20 },
+      gate: { enabled: false, threshold: 0, releaseMs: 1000 },
+      routing: { master: false, a: false, b: true },
+    });
+    expect(project.inputs[1].audio).toBeUndefined();
+    expect(project.settings.audioBuses).toEqual({ aVolume: 1, bVolume: 0, headphoneVolume: 1, headphoneCue: 'master' });
+    expect(project.settings.output2).toEqual({ source: 'preview' });
+  });
+
+  it('resets an Output 2 input reference to Program when that input is missing', () => {
+    const seed = createSeedProject();
+    const pad = seed.inputs.find((input) => input.name === 'Control Room Pad')!;
+    const project: Project = {
+      ...seed,
+      inputs: seed.inputs.filter((input) => input.id !== pad.id),
+      settings: { ...seed.settings, output2: { source: 'input', inputId: pad.id } },
+    };
+    const file = JSON.parse(serializeProject(project));
+    expect(file.project.settings.output2).toEqual({ source: 'program' });
+    expect(parseProjectFile(JSON.stringify(file)).settings.output2).toEqual({ source: 'program' });
+
+    // A hand-edited file that points at a missing input is also repaired on open.
+    const raw = JSON.parse(serializeProject(createSeedProject()));
+    raw.project.settings.output2 = { source: 'input', inputId: 'missing-input' };
+    expect(parseProjectFile(JSON.stringify(raw)).settings.output2).toEqual({ source: 'program' });
   });
 });
 

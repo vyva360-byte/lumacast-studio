@@ -124,6 +124,23 @@ async function canvasStats(page, selector, region = [0, 0, 1, 1]) {
   );
 }
 
+async function setRange(locator, value) {
+  await locator.evaluate((el, next) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    setter?.call(el, String(next));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+}
+
+async function meterLevels(locator) {
+  return locator.evaluate((root) =>
+    Array.from(root.querySelectorAll('.stereo-meter .meter-fill')).map((fill) => {
+      const match = /scaleY\(([^)]+)\)/.exec(fill.style.transform || '');
+      return match ? Number(match[1]) : 0;
+    }),
+  );
+}
+
 async function waitForTileReady(page, name, timeout = 12000) {
   await page.waitForFunction(
     (tileName) => {
@@ -471,6 +488,72 @@ async function main() {
     assert(levels.some((level) => level > 0.015), `Pad meter should move after unmute (levels ${levels.join(', ')})`);
   });
 
+  await step('mixer buses, headphone cue and channel processing route levels', async () => {
+    const masterMeter = page.locator('.master-card .stereo-meter');
+    const busAMeter = page.locator('.mixer-bus-card[data-bus="a"] .stereo-meter');
+    const headphoneCard = page.locator('.mixer-headphone-card');
+    const headphoneMeter = headphoneCard.locator('.stereo-meter');
+    const masterStart = await meterLevels(masterMeter);
+    assert(masterStart.some((level) => level > 0.015), `Master meter should move with the pad unmuted (levels ${masterStart.join(', ')})`);
+
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    const masterSend = channel.getByRole('button', { name: 'Send Control Room Pad to Master' });
+    const busASend = channel.getByRole('button', { name: 'Send Control Room Pad to Bus A' });
+    const busBSend = channel.getByRole('button', { name: 'Send Control Room Pad to Bus B' });
+    assert((await masterSend.getAttribute('aria-pressed')) === 'true', 'Channels should send to Master by default');
+    assert((await busASend.getAttribute('aria-pressed')) === 'false', 'Bus A send should be off by default');
+    assert((await busBSend.getAttribute('aria-pressed')) === 'false', 'Bus B send should be off by default');
+
+    await masterSend.click();
+    await page.waitForTimeout(2700);
+    const masterAfter = await meterLevels(masterMeter);
+    assert(masterAfter.every((level) => level < 0.05), `Master meter should fall after the Master send turns off (levels ${masterAfter.join(', ')})`);
+    const headAfterMasterOff = await meterLevels(headphoneMeter);
+    assert(headAfterMasterOff.every((level) => level < 0.05), `Headphone cue on Master should fall with Master (levels ${headAfterMasterOff.join(', ')})`);
+
+    await busASend.click();
+    await page.waitForTimeout(800);
+    const busA = await meterLevels(busAMeter);
+    assert(busA.some((level) => level > 0.05), `Bus A meter should move after its send opens (levels ${busA.join(', ')})`);
+    const headOnMaster = await meterLevels(headphoneMeter);
+    assert(headOnMaster.every((level) => level < 0.05), `Headphone cue on Master should stay quiet while Bus A plays (levels ${headOnMaster.join(', ')})`);
+
+    await headphoneCard.getByRole('button', { name: 'Bus A', exact: true }).click();
+    await page.waitForTimeout(700);
+    const headOnBusA = await meterLevels(headphoneMeter);
+    assert(headOnBusA.some((level) => level > 0.05), `Headphone cue on Bus A should move (levels ${headOnBusA.join(', ')})`);
+
+    await setRange(page.getByLabel('Bus A volume', { exact: true }), 0.6);
+    await setRange(page.getByLabel('Headphone volume', { exact: true }), 0.7);
+    assert((await page.getByLabel('Bus A volume', { exact: true }).inputValue()) === '0.6', 'Bus A volume should be 60%');
+    assert((await headphoneCard.getByRole('button', { name: 'Bus A', exact: true }).getAttribute('aria-pressed')) === 'true', 'Headphone cue should stay on Bus A');
+    await masterSend.click();
+    assert((await masterSend.getAttribute('aria-pressed')) === 'true', 'Master send should turn back on');
+    assert((await busASend.getAttribute('aria-pressed')) === 'true', 'Bus A send should stay on');
+
+    await setRange(channel.getByLabel('Control Room Pad gain trim'), 6);
+    await setRange(channel.getByLabel('Control Room Pad EQ low'), 3);
+    await setRange(channel.getByLabel('Control Room Pad EQ mid'), -2);
+    await setRange(channel.getByLabel('Control Room Pad EQ high'), 4.5);
+    await channel.getByRole('switch', { name: 'Control Room Pad compressor' }).click();
+    await setRange(channel.getByLabel('Control Room Pad compressor threshold'), -30);
+    await setRange(channel.getByLabel('Control Room Pad compressor ratio'), 6);
+    await channel.getByRole('switch', { name: 'Control Room Pad gate' }).click();
+    await setRange(channel.getByLabel('Control Room Pad gate threshold'), -55);
+    await setRange(channel.getByLabel('Control Room Pad gate release'), 300);
+    const fxText = await channel.innerText();
+    assert((await channel.getByLabel('Control Room Pad gain trim').inputValue()) === '6', 'Gain trim should be +6 dB');
+    assert(fxText.includes('+6.0 dB') && fxText.includes('+4.5 dB') && fxText.includes('-2.0 dB'), 'EQ and gain trim readouts should show the set values');
+    assert((await channel.getByRole('switch', { name: 'Control Room Pad compressor' }).getAttribute('aria-checked')) === 'true', 'Compressor should be on');
+    assert((await channel.getByRole('switch', { name: 'Control Room Pad gate' }).getAttribute('aria-checked')) === 'true', 'Gate should be on');
+    assert((await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).getAttribute('aria-expanded')) === 'true', 'Channel processing panel should stay open');
+    await page.waitForTimeout(500);
+    const padAfterFx = await meterLevels(channel);
+    assert(padAfterFx.some((level) => level > 0.015), `Pad channel should still pass audio after processing (levels ${padAfterFx.join(', ')})`);
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+  });
+
   await step('dropping an image file adds a ready image input', async () => {
     const pngBytes = await solidPngBytes(page, '#c8f560');
     const before = (await tileNames(page)).length;
@@ -573,6 +656,39 @@ async function main() {
     assert((await tileNames(page)).length === before.length, 'Recording should not add studio inputs');
   });
 
+  await step('Output 2 window shows Program by default and switches its source', async () => {
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      page.locator('.app-footer button', { hasText: 'Output 2' }).click(),
+    ]);
+    await popup.waitForSelector('#lumacast-out2');
+    await popup.waitForFunction(
+      () => {
+        const canvas = document.getElementById('lumacast-out2');
+        return canvas instanceof HTMLCanvasElement && canvas.width >= 640 && canvas.height >= 360;
+      },
+      undefined,
+      { timeout: 8000 },
+    );
+    await popup.waitForTimeout(600);
+    const select = popup.locator('#lumacast-out2-source');
+    assert((await select.inputValue()) === 'program', 'Output 2 should start on Program');
+    const options = await select.locator('option').allTextContents();
+    assert(options[0] === 'Program' && options[1] === 'Preview' && options.length >= 4, `Output 2 source list mismatch: ${options.join(', ')}`);
+    const programFrame = await canvasStats(popup, '#lumacast-out2');
+    assert(programFrame && programFrame.width === 1280 && programFrame.height === 720, `Output 2 canvas should use the project format, saw ${programFrame?.width}x${programFrame?.height}`);
+    assert(programFrame.avg > 6 && programFrame.nonBlack > 0.15, `Output 2 Program frame looks blank (avg ${programFrame?.avg})`);
+
+    await select.selectOption('preview');
+    await popup.waitForTimeout(650);
+    assert((await select.inputValue()) === 'preview', 'Output 2 select should show Preview');
+    const previewFrame = await canvasStats(popup, '#lumacast-out2');
+    assert(previewFrame && previewFrame.avg > 6, `Output 2 Preview frame looks blank (avg ${previewFrame?.avg})`);
+    assert(previewFrame.hash !== programFrame.hash, 'Output 2 should change when the source changes from Program to Preview');
+    await popup.close();
+    await page.waitForTimeout(150);
+  });
+
   let savedPath = '';
   let savedCount = 0;
   await step('Save downloads a lumacast v1 interchange file with earlier-build fields', async () => {
@@ -600,6 +716,30 @@ async function main() {
     assert(clip && clip.type === 'video' && clip.loop === false && clip.playbackRate === 1.5 && clip.assetId, 'Saved video should keep loop, speed and assetId');
     assert(project.inputs.some((input) => input.name === 'Dropped Logo' && input.type === 'image'), 'Saved image input missing');
     assert(!JSON.stringify(project.inputs).match(/loadError|loading|replayNonce|assetUrl/), 'Saved inputs should not contain runtime-only fields');
+    const padInput = project.inputs.find((input) => input.name === 'Control Room Pad');
+    assert(padInput && padInput.audio, 'Saved pad should keep its channel audio settings');
+    assert(
+      padInput.audio.gainDb === 6 && padInput.audio.eq.low === 3 && padInput.audio.eq.mid === -2 && padInput.audio.eq.high === 4.5,
+      `Saved pad gain/EQ mismatch: ${JSON.stringify(padInput.audio)}`,
+    );
+    assert(
+      padInput.audio.compressor.enabled === true && padInput.audio.compressor.threshold === -30 && padInput.audio.compressor.ratio === 6,
+      'Saved pad compressor mismatch',
+    );
+    assert(padInput.audio.gate.enabled === true && padInput.audio.gate.threshold === -55 && padInput.audio.gate.releaseMs === 300, 'Saved pad gate mismatch');
+    assert(
+      padInput.audio.routing.master === true && padInput.audio.routing.a === true && padInput.audio.routing.b === false,
+      `Saved pad bus sends mismatch: ${JSON.stringify(padInput.audio.routing)}`,
+    );
+    assert(
+      project.settings.audioBuses &&
+        project.settings.audioBuses.aVolume === 0.6 &&
+        project.settings.audioBuses.bVolume === 0.82 &&
+        project.settings.audioBuses.headphoneVolume === 0.7 &&
+        project.settings.audioBuses.headphoneCue === 'a',
+      `Saved bus/headphone settings mismatch: ${JSON.stringify(project.settings.audioBuses)}`,
+    );
+    assert(project.settings.output2 && project.settings.output2.source === 'preview', 'Saved project should keep Output 2 on Preview');
     savedCount = project.inputs.length;
   });
 
@@ -622,6 +762,21 @@ async function main() {
     );
     await waitForTileReady(page, 'Dropped Clip');
     await waitForTileReady(page, 'Dropped Logo');
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const restored = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    assert((await restored.getByLabel('Control Room Pad gain trim').inputValue()) === '6', 'Reopened project should restore the gain trim');
+    assert((await restored.getByLabel('Control Room Pad EQ high').inputValue()) === '4.5', 'Reopened project should restore EQ high');
+    assert((await restored.getByRole('button', { name: 'Send Control Room Pad to Master' }).getAttribute('aria-pressed')) === 'true', 'Reopened project should restore the Master send');
+    assert((await restored.getByRole('button', { name: 'Send Control Room Pad to Bus A' }).getAttribute('aria-pressed')) === 'true', 'Reopened project should restore the Bus A send');
+    assert((await restored.getByRole('button', { name: 'Send Control Room Pad to Bus B' }).getAttribute('aria-pressed')) === 'false', 'Reopened project should keep the Bus B send off');
+    assert((await restored.getByRole('switch', { name: 'Control Room Pad compressor' }).getAttribute('aria-checked')) === 'true', 'Reopened project should restore the compressor switch');
+    assert((await restored.getByRole('switch', { name: 'Control Room Pad gate' }).getAttribute('aria-checked')) === 'true', 'Reopened project should restore the gate switch');
+    assert((await restored.getByLabel('Control Room Pad compressor ratio').inputValue()) === '6', 'Reopened project should restore the compressor ratio');
+    assert((await restored.getByLabel('Control Room Pad gate release').inputValue()) === '300', 'Reopened project should restore the gate release');
+    assert((await page.getByLabel('Bus A volume', { exact: true }).inputValue()) === '0.6', 'Reopened project should restore Bus A volume');
+    assert((await page.locator('.mixer-headphone-card').getByRole('button', { name: 'Bus A', exact: true }).getAttribute('aria-pressed')) === 'true', 'Reopened project should restore the headphone cue');
+    await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
     assert(!(await tileNames(page)).some((name) => name.startsWith('Colour 2')), 'Reopened project should drop the unsaved colour');
     assert(!(await page.getByRole('button', { name: 'Undo last edit' }).isEnabled()), 'Undo should be disabled after opening a project');
     assert(!(await page.getByRole('button', { name: 'Redo last undone edit' }).isEnabled()), 'Redo should be disabled after opening a project');
@@ -679,6 +834,149 @@ async function main() {
     });
     await dialog.getByRole('button', { name: 'Done' }).click();
     await dialog.waitFor({ state: 'hidden' });
+  });
+
+  await step('Output 2 window restores its saved source and can show an input', async () => {
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      page.locator('.app-footer button', { hasText: 'Output 2' }).click(),
+    ]);
+    await popup.waitForSelector('#lumacast-out2');
+    await popup.waitForFunction(
+      () => {
+        const canvas = document.getElementById('lumacast-out2');
+        return canvas instanceof HTMLCanvasElement && canvas.width >= 640;
+      },
+      undefined,
+      { timeout: 8000 },
+    );
+    await popup.waitForTimeout(400);
+    const select = popup.locator('#lumacast-out2-source');
+    assert((await select.inputValue()) === 'preview', 'Output 2 should restore the saved Preview source');
+    const previewFrame = await canvasStats(popup, '#lumacast-out2');
+    assert(previewFrame && previewFrame.avg > 5, 'Output 2 Preview frame should not be blank');
+    await select.selectOption('input:demo-bars');
+    await popup.waitForTimeout(650);
+    assert((await select.inputValue()) === 'input:demo-bars', 'Output 2 select should show the chosen input');
+    const inputFrame = await canvasStats(popup, '#lumacast-out2');
+    assert(inputFrame && inputFrame.avg > 5, `Output 2 input frame should not be blank (avg ${inputFrame?.avg})`);
+    assert(inputFrame.hash !== previewFrame.hash, 'Output 2 should change when it switches to an input');
+    await popup.close();
+    await page.waitForTimeout(150);
+  });
+
+  await step('Multiview shows Program, Preview and overlay tallies and pops out', async () => {
+    await tile(page, 'Studio Wide').click();
+    await page.locator('.cut-btn').click();
+    assert((await sourceName(page, 'program')) === 'Studio Wide', 'Studio Wide should be on Program before opening Multiview');
+    await tile(page, 'Test Bars').click();
+    assert((await sourceName(page, 'preview')) === 'Test Bars', 'Test Bars should be queued in Preview before opening Multiview');
+
+    await page.getByRole('button', { name: 'Multiview', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Multiview' });
+    await dialog.waitFor({ state: 'visible' });
+    await page.waitForTimeout(600);
+    const grid = await page.evaluate(() => {
+      const canvas = document.querySelector('.multiview-view canvas[aria-label="Multiview grid"]');
+      if (!(canvas instanceof HTMLCanvasElement)) return null;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const width = canvas.width;
+      const height = canvas.height;
+      const margin = 18;
+      const gap = 12;
+      const cols = 4;
+      const rows = 4;
+      const availW = width - margin * 2;
+      const availH = height - margin * 2;
+      const slotW = (availW - gap * (cols - 1)) / cols;
+      const slotH = (availH - gap * (rows - 1)) / rows;
+      const w = Math.min(slotW, (slotH * 16) / 9);
+      const h = (w * 9) / 16;
+      const totalW = w * cols + gap * (cols - 1);
+      const totalH = h * rows + gap * (rows - 1);
+      const startX = (width - totalW) / 2;
+      const startY = (height - totalH) / 2;
+      const sample = (x, y) => Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data);
+      const cell = (index) => {
+        const col = index % cols;
+        const row = Math.floor(index / cols);
+        const x = startX + col * (w + gap);
+        const y = startY + row * (h + gap);
+        return { top: sample(x + w / 2, y + 2), left: sample(x + 2, y + h / 2) };
+      };
+      const data = ctx.getImageData(0, 0, width, height).data;
+      let total = 0;
+      let count = 0;
+      let nonBlack = 0;
+      for (let i = 0; i < data.length; i += 4 * 17) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (r + g + b > 36) nonBlack += 1;
+        total += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        count += 1;
+      }
+      return { width, height, avg: total / count, nonBlack: nonBlack / count, program: cell(0), preview: cell(3), overlay: cell(5), plain: cell(4) };
+    });
+    assert(grid && grid.width === 1600 && grid.height === 900, `Multiview canvas should be 1600x900, saw ${grid?.width}x${grid?.height}`);
+    assert(grid.avg > 5 && grid.nonBlack > 0.2, `Multiview canvas looks blank (avg ${grid.avg})`);
+    const [pr, pg, pb] = grid.program.top;
+    assert(pg > pr + 80 && pg > pb + 40, `Program cell border should be green, saw rgb(${grid.program.top.slice(0, 3).join(', ')})`);
+    const [yR, yG, yB] = grid.preview.top;
+    assert(yR > 220 && yG > 120 && yG < 215 && yB < 110, `Preview cell border should be amber, saw rgb(${grid.preview.top.slice(0, 3).join(', ')})`);
+    const [oR, oG, oB] = grid.overlay.top;
+    assert(oR > 160 && oG > 220 && oB < 130, `Overlay cell border should be lime, saw rgb(${grid.overlay.top.slice(0, 3).join(', ')})`);
+    const [nR, nG, nB] = grid.plain.top;
+    assert(!(nG > nR + 80) && !(nR > 220 && nB < 110), `Plain cell border should be neutral, saw rgb(${grid.plain.top.slice(0, 3).join(', ')})`);
+    assert((await dialog.locator('.mv-page-nav').count()) === 0, 'A single page of 15 inputs should hide the page buttons');
+
+    const [mvPopup] = await Promise.all([
+      context.waitForEvent('page'),
+      dialog.getByRole('button', { name: /Pop out/ }).click(),
+    ]);
+    await mvPopup.waitForSelector('#lumacast-multiview');
+    await mvPopup.waitForFunction(
+      () => {
+        const canvas = document.getElementById('lumacast-multiview');
+        return canvas instanceof HTMLCanvasElement && canvas.width === 1600 && canvas.height === 900;
+      },
+      undefined,
+      { timeout: 8000 },
+    );
+    await mvPopup.waitForTimeout(600);
+    const popupStats = await canvasStats(mvPopup, '#lumacast-multiview');
+    assert(popupStats && popupStats.avg > 5 && popupStats.nonBlack > 0.2, `Multiview pop-out canvas looks blank (avg ${popupStats?.avg})`);
+    assert((await mvPopup.locator('#lumacast-mv-page').innerText()).includes('15 inputs'), 'Multiview pop-out should show the input count');
+    await mvPopup.close();
+    await page.waitForTimeout(150);
+
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  });
+
+  await step('undo restores a removed audio channel with live level and saved processing', async () => {
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await channel.waitFor({ state: 'visible' });
+    await page.waitForTimeout(500);
+    const before = await meterLevels(channel);
+    assert(before.some((level) => level > 0.015), `Pad should meter before removal (levels ${before.join(', ')})`);
+
+    await tile(page, 'Control Room Pad').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Remove input' }).click();
+    await page.waitForFunction(() =>
+      !Array.from(document.querySelectorAll('.mix-channel-title')).some((el) => el.textContent?.includes('Control Room Pad')),
+    );
+    await page.getByRole('button', { name: 'Undo last edit' }).click();
+    const restored = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await restored.waitFor({ state: 'visible' });
+    await page.waitForTimeout(1100);
+    const after = await meterLevels(restored);
+    assert(after.some((level) => level > 0.015), `Undo of a removed audio input should restore live meter level (levels ${after.join(', ')})`);
+    await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    assert((await restored.getByLabel('Control Room Pad gain trim').inputValue()) === '6', 'Undo should restore channel processing');
+    await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
   });
 
   await step('Open reads an earlier-main interchange file with scenes, virtual demo, chroma and title fields', async () => {
@@ -753,7 +1051,7 @@ async function main() {
   });
 
   await step('Clean output shows the Program feed and exits with Escape', async () => {
-    await page.locator('.app-footer button', { hasText: 'Output' }).click();
+    await page.getByRole('button', { name: 'Output', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Clean program output' });
     await dialog.waitFor({ state: 'visible' });
     await page.waitForTimeout(400);

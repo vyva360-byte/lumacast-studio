@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, ListVideo, LoaderCircle, Plus, Tv, Wifi } from 'lucide-react';
+import { Cast, Keyboard, LayoutGrid, ListVideo, LoaderCircle, Plus, Tv, Wifi } from 'lucide-react';
+import { openOutput2Window } from '../lib/popouts';
 import { toggleRecording } from '../state/actions';
 import { useStudio } from '../state/store';
 import { LiveTimer } from './ui';
@@ -17,9 +18,11 @@ export function Footer() {
   const record = useStudio((s) => s.record);
   const stream = useStudio((s) => s.stream);
   const cleanOutput = useStudio((s) => s.cleanOutput);
+  const multiviewOpen = useStudio((s) => s.multiviewOpen);
   const ftb = useStudio((s) => s.ftb);
   const openModal = useStudio((s) => s.openModal);
   const toggleCleanOutput = useStudio((s) => s.toggleCleanOutput);
+  const toggleMultiview = useStudio((s) => s.toggleMultiview);
   const clock = useClock();
 
   const recording = record.status === 'recording';
@@ -107,6 +110,27 @@ export function Footer() {
         >
           <Tv size={15} />
           <span>Output</span>
+        </button>
+
+        <button
+          type="button"
+          className={`footer-action ${multiviewOpen ? 'is-active' : ''}`}
+          onClick={toggleMultiview}
+          title="Open the multiview grid"
+          aria-pressed={multiviewOpen}
+        >
+          <LayoutGrid size={15} />
+          <span>Multiview</span>
+        </button>
+
+        <button
+          type="button"
+          className="footer-action"
+          onClick={openOutput2Window}
+          title="Open the extra Output 2 window"
+        >
+          <Cast size={15} />
+          <span>Output 2</span>
         </button>
       </div>
 

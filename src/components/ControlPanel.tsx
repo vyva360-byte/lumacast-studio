@@ -505,6 +505,7 @@ function MediaEditor({ input }: { input: InputDef }) {
 
 function AudioEditor({ input }: { input: InputDef }) {
   const isPad = input.demoKind === 'pad';
+  const setRightTab = useStudio((s) => s.setRightTab);
   return (
     <PanelCard title="AUDIO LEVEL" badge={isPad ? 'SYNTH PAD' : 'MEDIA AUDIO'}>
       <div className="audio-inline">
@@ -532,9 +533,12 @@ function AudioEditor({ input }: { input: InputDef }) {
       </div>
       <p className="hint-text">
         {isPad
-          ? 'A warm Web Audio synth pad with slow filter movement. It starts muted — unmute it in the Mixer or here to hear it and feed the Master bus.'
-          : 'Audio files loop continuously and route through Master. Adjust mute, solo and level in the Mixer.'}
+          ? 'A warm Web Audio synth pad with slow filter movement. It starts muted — unmute it in the Mixer or here to hear it. Gain trim, EQ, compressor, gate and bus sends are in the Mixer channel strip.'
+          : 'Audio files loop continuously. Gain trim, 3-band EQ, compressor, gate and Master / Bus A / Bus B sends are in the Mixer channel strip.'}
       </p>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRightTab('audio')}>
+        <SlidersHorizontal size={13} /> Open Mixer
+      </button>
     </PanelCard>
   );
 }

@@ -86,6 +86,58 @@ export interface SceneLayer {
   box?: Box;
 }
 
+export type HeadphoneCue = 'master' | 'a' | 'b';
+
+export interface ChannelEq {
+  /** Low, mid and high band gain in dB. Range -15 to +15. */
+  low: number;
+  mid: number;
+  high: number;
+}
+
+export interface ChannelCompressor {
+  enabled: boolean;
+  /** Threshold in dB. Range -60 to 0. */
+  threshold: number;
+  /** Compression ratio. Range 1 to 20. */
+  ratio: number;
+}
+
+export interface ChannelGate {
+  enabled: boolean;
+  /** Level that opens the gate, in dB. Range -70 to 0. */
+  threshold: number;
+  /** Time for the gate to fade closed, in milliseconds. Range 20 to 1000. */
+  releaseMs: number;
+}
+
+export interface ChannelRouting {
+  master: boolean;
+  a: boolean;
+  b: boolean;
+}
+
+export interface ChannelAudio {
+  /** Input gain trim in dB. Range -24 to +24. */
+  gainDb: number;
+  eq: ChannelEq;
+  compressor: ChannelCompressor;
+  gate: ChannelGate;
+  routing: ChannelRouting;
+}
+
+export interface AudioBusSettings {
+  aVolume: number;
+  bVolume: number;
+  headphoneVolume: number;
+  headphoneCue: HeadphoneCue;
+}
+
+export interface Output2Settings {
+  source: 'program' | 'preview' | 'input';
+  inputId?: string | null;
+}
+
 export interface InputDef {
   id: string;
   type: InputType;
@@ -113,6 +165,8 @@ export interface InputDef {
   loop?: boolean;
   /** Video files only. 0.25 to 2. Defaults to 1. */
   playbackRate?: number;
+  /** Optional channel processing, bus sends and gain trim. Missing means defaults. */
+  audio?: ChannelAudio;
 }
 
 export interface ProjectSettings {
@@ -122,6 +176,10 @@ export interface ProjectSettings {
   transitionDurationMs: number;
   masterVolume: number;
   autoFollow: boolean;
+  /** Optional A/B bus and headphone cue settings. Missing means defaults. */
+  audioBuses?: AudioBusSettings;
+  /** Optional source for the extra Output 2 window. Missing means Program. */
+  output2?: Output2Settings;
 }
 
 export interface Project {
@@ -218,6 +276,7 @@ export interface StudioState {
   modal: ModalName;
   contextMenu: ContextMenuState | null;
   cleanOutput: boolean;
+  multiviewOpen: boolean;
   ftb: boolean;
   record: RecordState;
   stream: StreamState;

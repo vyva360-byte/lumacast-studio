@@ -1,6 +1,7 @@
 import { audioEngine } from '../audio/AudioEngine';
 import { getDemoImage } from '../lib/demoAssets';
 import { getMediaRuntime } from '../lib/media';
+import { multiviewPage, multiviewRects } from '../lib/multiview';
 import { drawTitle } from '../lib/titles';
 import { clamp, coverCrop, easeInOut, easeOut, hexToRgb, lerp, presetBox, smoothstep, uid } from '../lib/utils';
 import { useStudio } from '../state/store';
@@ -8,6 +9,7 @@ import type {
   Box,
   InputDef,
   LayerPreset,
+  Output2Settings,
   Project,
   ReplayClip,
   ReplayClipMeta,
@@ -50,6 +52,12 @@ interface ReplayPlayback {
 const MAX_DEPTH = 3;
 const REPLAY_MAX_AGE = 30;
 const REPLAY_INTERVAL = 0.1;
+const MV_WIDTH = 1600;
+const MV_HEIGHT = 900;
+const MV_MARGIN = 18;
+const MV_GAP = 12;
+const MV_SANS = '"Inter Variable", "Inter", system-ui, "Segoe UI", sans-serif';
+const MV_MONO = '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace';
 
 function makeCanvas(width: number, height: number): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -74,6 +82,7 @@ export class StudioEngine {
   private tctxFrom!: CanvasRenderingContext2D;
   private tctxTo!: CanvasRenderingContext2D;
   private replaySnap!: HTMLCanvasElement;
+  private mvScratch: HTMLCanvasElement | null = null;
 
   private layerCache = new Map<string, LayerBuffer>();
   private keyCache = new Map<string, LayerBuffer>();
@@ -199,6 +208,195 @@ export class StudioEngine {
   captureProgramStream(fps?: number): MediaStream {
     const rate = Math.min(60, Math.max(24, Math.round(fps ?? useStudio.getState().project.settings.fps)));
     return this.programBuffer.captureStream(rate);
+  }
+
+  /** Draws one page of the multiview grid (inputs in deck order) into a 1600x900 canvas. */
+  renderMultiview(target: HTMLCanvasElement, page = 0): { pages: number; page: number } {
+    const state = useStudio.getState();
+    const project = state.project;
+    const { items, page: currentPage, grid } = multiviewPage(project.inputs, page);
+    if (target.width !== MV_WIDTH || target.height !== MV_HEIGHT) {
+      target.width = MV_WIDTH;
+      target.height = MV_HEIGHT;
+    }
+    const ctx = target.getContext('2d');
+    if (!ctx) return { pages: grid.pages, page: currentPage };
+
+    const now = performance.now() / 1000;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    ctx.fillStyle = '#05090e';
+    ctx.fillRect(0, 0, MV_WIDTH, MV_HEIGHT);
+
+    const rects = multiviewRects(grid.cols, grid.rows, MV_WIDTH, MV_HEIGHT, MV_MARGIN, MV_GAP);
+    if (!this.mvScratch) this.mvScratch = makeCanvas(480, 270);
+    const scratch = this.mvScratch;
+    const sw = scratch.width;
+    const sh = scratch.height;
+    const sctx = scratch.getContext('2d');
+    const radius = Math.max(6, Math.round(MV_WIDTH * 0.007));
+    const baseIndex = currentPage * grid.pageSize;
+
+    for (let i = 0; i < rects.length; i += 1) {
+      const rect = rects[i];
+      if (i >= items.length) {
+        ctx.save();
+        rr(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.022)';
+        ctx.fill();
+        ctx.setLineDash([8, 8]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      const input = items[i];
+      const isProgram = project.programId === input.id;
+      const isPreview = project.previewId === input.id;
+      const overlayChannels: number[] = [];
+      project.overlays.forEach((id, channel) => {
+        if (id === input.id && project.overlayActive[channel]) overlayChannels.push(channel);
+      });
+
+      if (sctx) {
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.globalAlpha = 1;
+        sctx.globalCompositeOperation = 'source-over';
+        sctx.filter = 'none';
+        sctx.clearRect(0, 0, sw, sh);
+        sctx.fillStyle = '#04070b';
+        sctx.fillRect(0, 0, sw, sh);
+        this.renderInput(sctx, input, sw, sh, now, { baseline: now - 3, depth: 0 });
+        sctx.restore();
+      }
+
+      ctx.save();
+      rr(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+      ctx.clip();
+      ctx.fillStyle = '#04070b';
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      ctx.drawImage(scratch, 0, 0, sw, sh, rect.x, rect.y, rect.w, rect.h);
+
+      // Bottom name plate with the input number and name.
+      const plateH = Math.min(64, rect.h * 0.3);
+      const plateGrad = ctx.createLinearGradient(0, rect.y + rect.h - plateH, 0, rect.y + rect.h);
+      plateGrad.addColorStop(0, 'rgba(3, 7, 11, 0)');
+      plateGrad.addColorStop(0.45, 'rgba(3, 7, 11, 0.68)');
+      plateGrad.addColorStop(1, 'rgba(3, 7, 11, 0.94)');
+      ctx.fillStyle = plateGrad;
+      ctx.fillRect(rect.x, rect.y + rect.h - plateH, rect.w, plateH);
+
+      const chip = 22;
+      const chipX = rect.x + 10;
+      const chipY = rect.y + rect.h - chip - 10;
+      rr(ctx, chipX, chipY, chip, chip, 5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.fill();
+      ctx.fillStyle = '#eef2f4';
+      ctx.font = `800 12px ${MV_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(baseIndex + i + 1), chipX + chip / 2, chipY + chip / 2 + 0.5);
+
+      ctx.font = `700 15px ${MV_SANS}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f5f7f4';
+      const nameMax = Math.max(24, rect.w - (chip + 10 + 8) - 12);
+      ctx.fillText(this.truncateText(ctx, input.name, nameMax), chipX + chip + 8, chipY + chip / 2 + 0.5);
+
+      // Tally pills in the top-right corner.
+      const pills: { text: string; bg: string; fg: string }[] = [];
+      if (isProgram) pills.push({ text: 'PGM', bg: '#38e08f', fg: '#052216' });
+      if (isPreview) pills.push({ text: 'PVW', bg: '#ffb340', fg: '#221503' });
+      for (const channel of overlayChannels) pills.push({ text: `OV ${channel + 1}`, bg: '#c8f560', fg: '#0b1305' });
+      if (pills.length > 0) {
+        ctx.font = `800 12px ${MV_MONO}`;
+        const pillH = 22;
+        const padX = 7;
+        const pillGap = 5;
+        const widths = pills.map((item) => Math.ceil(ctx.measureText(item.text).width) + padX * 2);
+        const total = widths.reduce((sum, width) => sum + width, 0) + pillGap * (pills.length - 1);
+        let px = rect.x + rect.w - 10 - total;
+        const py = rect.y + 10;
+        for (let p = 0; p < pills.length; p += 1) {
+          rr(ctx, px, py, widths[p], pillH, 5);
+          ctx.fillStyle = pills[p].bg;
+          ctx.fill();
+          ctx.fillStyle = pills[p].fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pills[p].text, px + widths[p] / 2, py + pillH / 2 + 0.5);
+          px += widths[p] + pillGap;
+        }
+      }
+      ctx.restore();
+
+      const border = isProgram
+        ? '#38e08f'
+        : isPreview
+          ? '#ffb340'
+          : overlayChannels.length > 0
+            ? '#c8f560'
+            : 'rgba(255, 255, 255, 0.14)';
+      ctx.save();
+      rr(ctx, rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4, Math.max(2, radius - 2));
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = border;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+    return { pages: grid.pages, page: currentPage };
+  }
+
+  /** Draws the Output 2 source at project resolution into a window canvas. */
+  renderOutputFrame(target: HTMLCanvasElement, source: Output2Settings): void {
+    const state = useStudio.getState();
+    const project = state.project;
+    const W = this.W;
+    const H = this.H;
+    if (target.width !== W || target.height !== H) {
+      target.width = W;
+      target.height = H;
+    }
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    const now = performance.now() / 1000;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    if (source.source === 'preview') {
+      ctx.drawImage(this.previewBuffer, 0, 0, W, H);
+    } else if (source.source === 'input') {
+      ctx.fillStyle = '#04070b';
+      ctx.fillRect(0, 0, W, H);
+      const input = source.inputId ? project.inputs.find((item) => item.id === source.inputId) : null;
+      if (input) this.renderInput(ctx, input, W, H, now, { baseline: now - 3, depth: 0 });
+      else drawPlaceholder(ctx, W, H, 'OUTPUT 2', 'Source not found');
+    } else {
+      ctx.drawImage(this.programBuffer, 0, 0, W, H);
+    }
+    ctx.restore();
+  }
+
+  private truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxWidth) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${text.slice(0, lo)}…` : '…';
   }
 
   nowSeconds(): number {

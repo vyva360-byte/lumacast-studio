@@ -18,12 +18,13 @@ A clean-room, browser-native live production mixer for multi-source switching, s
 - **Overlays** — Four overlay channels with full-frame and picture-in-picture presets. Click an empty slot on Program to pin the Preview source, or assign any source from Control or the right-click menu.
 - **Graphics** — Lower third, scoreboard, news ticker, and station ident. Edit text, score, period, clock, template style, accent colour, and overlay layout live.
 - **Video tools** — Chroma key for green or blue screens (tolerance, spill reduction, transparent/virtual/studio/skyline backgrounds), brightness, contrast, and saturation controls. Video files have a Loop switch and Playback speed from 0.25× to 2×, with 0.5×, 1×, 1.5×, and 2× presets.
-- **Audio mixer** — Per-input fader, mute, solo, stereo level meter, master fader and meter, a built-in synth pad source, and Follow Program to gate non-on-air sources at Master (this affects local listening as well as Record and Stream).
+- **Audio mixer** — Per-input fader, mute, solo, stereo level meter, and an expandable channel strip with gain trim, 3-band EQ (low shelf, mid peak, high shelf), compressor, noise gate, and Master / Bus A / Bus B sends. Master fader and meter, Bus A and Bus B faders and meters, and a local headphone cue with its own volume and Master / Bus A / Bus B selector. Includes a built-in synth pad source and Follow Program and Solo, which act on every bus.
 - **Recording** — One-click Program capture with the Master mix through MediaRecorder. Files download automatically, stay listed in Recordings, and can be reloaded as video inputs.
 - **Instant replay** — A rolling 30-second Program buffer at 10 fps. Mark in and out points, create clips from presets, queue or take them live. Replay clips are video-only and last for the session.
 - **Streaming** — WHIP (WebRTC-HTTP Ingestion Protocol) output with optional bearer token, connection state, elapsed timer, and live bitrate.
+- **Multiview and Output 2** — Multiview shows every input in a tally grid (green PGM, amber PVW, lime active overlays) in the app or in a pop-out window, with pages of 16 inputs when the deck is larger. Output 2 opens a separate visual-only window whose source can be Program, Preview, or any input.
 - **Output** — Clean full-screen Program view, plus a pop-out browser window with live video only.
-- **Projects** — Save and open `.lumacast.json` project files. Files interchange with the earlier LumaCast Studio build on `main`, and raw project files from earlier builds of this branch still open. Runtime-only sources and live state are cleaned up safely on save and reload.
+- **Projects** — Save and open `.lumacast.json` project files. Files interchange with the earlier LumaCast Studio build on `main`, and raw project files from earlier builds of this branch still open. New mixer, bus, and Output 2 fields are optional and written only when used. Runtime-only sources and live state are cleaned up safely on save and reload.
 - **Demo production** — The app opens with a ready-made show: studio, skyline, guest, test bars, countdown, graphics, two scenes, and a control-room pad.
 
 ## Run locally
@@ -66,16 +67,21 @@ Camera and screen capture need `http://localhost` or HTTPS. Use a current Chromi
 | Record | `R` or Record. Click Stop to finish and download. Open Recordings from the list button next to Record |
 | Stream | Stream in the footer, enter a WHIP endpoint and optional token, then Go live |
 | Clean output | Output in the footer. Use Pop out for a separate visual-only window. `Esc` exits |
+| Process a channel | Mixer → sliders button on a channel strip. Set gain trim, EQ, compressor, gate, and Master / Bus A / Bus B sends |
+| Listen on headphones | Mixer → Headphone cue: choose Master, Bus A, or Bus B and set Headphone volume. Only the local headphone output changes |
+| Multiview | Multiview in the footer. Tiles show PGM, PVW, and OV tallies. Use Pop out for a separate window. `Esc` exits |
+| Extra output window | Output 2 in the footer. Pick Program, Preview, or an input in the new window |
 | Save or open a project | Open / Save in the header. Saved files use the `.lumacast.json` interchange format |
 | Start over or switch production | Open a saved project, or load the demo production from Settings. Both clear the undo history |
 
-Single-key shortcuts pause while typing in a field, while a dialog is open, or while Clean output is showing. The app’s undo and redo shortcuts also pause in text fields, so normal text editing keeps its own undo. Rapid edits to the same field or slider are grouped into one undo step.
+Single-key shortcuts pause while typing in a field, while a dialog is open, or while Clean output or Multiview is showing. The app’s undo and redo shortcuts also pause in text fields, so normal text editing keeps its own undo. Rapid edits to the same field or slider are grouped into one undo step.
 
 ### Project file compatibility
 
 - Saved files use a `{ "format": "lumacast", "version": 1, "project": … }` wrapper. A project exported here opens in the earlier build on `main`: inputs, scenes and layers (with earlier layout names), overlay channels, Program and Preview selections, transition type, and settings (`transitionMs`, frame rate, size, master volume, Follow Program) are written in the fields that build reads.
 - Files saved by the earlier build on `main` open here. Main layout names, scene lists, `virtualBackground` values, ticker text and label, ident taglines, scoreboard labels, earlier title fields, overlay arrays of objects, demo kinds, and `transitionMs` are mapped on load.
 - Extra fields used only by this branch (custom scene boxes, video loop and speed, chroma background names, ticker text and kicker, scoreboard period and clock, effects, overlay presets, and transition names such as `wipeV`) stay in the file and survive a round trip through this branch. The earlier build ignores them.
+- Release 1.1 fields are optional: per-input `audio` (gain trim, EQ, compressor, gate, sends), `settings.audioBuses` (Bus A and Bus B volumes, headphone volume and cue), and `settings.output2` (source). They are written only when set and ignored by earlier builds. Files without them open with neutral channel settings, buses at 82%, headphone volume at 100% on Master, and Output 2 on Program. An Output 2 input reference that no longer matches an input resets to Program on load or save.
 - Raw project JSON from the first build of this branch still opens. Runtime-only sources (camera, screen capture, replay) and media without stored browser assets are dropped on save; a project opened in a different browser reports missing media instead of failing.
 
 ### Streaming note
@@ -91,9 +97,12 @@ LumaCast Studio covers the switching, composition, audio, recording, and streami
 - 3D virtual sets with camera tracking, and GPU-accelerated video effects
 - Full instant-replay controller features such as multi-angle editing, playlist transport, and slow-motion audio
 - Multi-corder ISO recording, PTZ control, scripting/API automation, and remote guest callers
-- Advanced audio DSP (EQ, compression, noise gate, gain), bus routing, and headphones monitoring
 
 Other browser limits to know:
+
+- **Audio routing** uses one Web Audio graph per page. Master feeds Record and Stream. Bus A and Bus B are alternate mixes that only reach the local headphone cue; they are not separate hardware outputs. The headphone cue plays through this computer's default audio output, so it shares that device with speakers. Multi-device routing, sidechain inputs, extra EQ bands, insert effects, sample-accurate gating, and multitrack audio recording are not included. The noise gate updates on a 25 ms timer. Follow Program and Solo close channel sends on all three buses, including the headphone cue.
+- **Output 2** is visual only: it has no audio, and it does not feed recording or streaming. It draws at the project format. Both Multiview and Output 2 open in browser pop-up windows, so the browser must allow pop-ups for the site; a blocked pop-up shows a warning.
+- **Multiview** is for monitoring only and does not add an output signal. It shows up to 16 inputs per page; decks with more than 16 inputs use fixed 4×4 pages that change every 9 seconds. The in-app grid redraws about 5 times per second and the pop-out about 5–6 times per second. Tally colours and labels are drawn into the canvas.
 
 - **Codecs** depend on the browser. MediaRecorder chooses a supported WebM or MP4 profile. Recording captures the composited Program canvas and the Web Audio master mix.
 - **Background tabs** may throttle timers and rendering. Keep the studio tab visible while recording or live.
@@ -113,18 +122,18 @@ Other browser limits to know:
 | Scenes strip | Scene thumbnails, double-click to cut, edit layers, create scenes |
 | Input deck | Filterable and searchable source tiles, drag to reorder, right-click actions, inline mute; drop files onto the window |
 | Right dock | Mixer, Control (inspector), Replay |
-| Footer | Add Input, Record + Recordings, Stream, Output, production status, clock |
+| Footer | Add Input, Record + Recordings, Stream, Output, Multiview, Output 2, production status, clock |
 
 ## Project structure
 
 ```
 src/
-  audio/AudioEngine.ts       Web Audio graph, faders, meters, synth pad, stream output
-  engine/StudioEngine.ts     Canvas compositor, transitions, scenes, overlays, replay
+  audio/AudioEngine.ts       Web Audio graph: channel strips, buses, headphone cue, meters, synth pad, stream output
+  engine/StudioEngine.ts     Canvas compositor, transitions, scenes, overlays, replay, multiview and Output 2 drawing
   engine/feeds.ts            Procedural demo feeds, colour bars, countdown, placeholders
-  lib/                       Constants, project serialization, media helpers, IndexedDB, titles, utils
+  lib/                       Constants, project serialization, audio/output/multiview helpers, pop-outs, media helpers, IndexedDB, titles, utils
   state/                     Zustand store, seed production, side-effecting actions
-  components/                Studio UI, monitors, deck, mixer, inspector, replay, modals
+  components/                Studio UI, monitors, deck, mixer, Multiview overlay, inspector, replay, modals
   styles/                    Design tokens, layout, panels, dialogs, responsive rules
   types.ts                   Shared domain types
 docs/
@@ -143,9 +152,9 @@ The compositor renders every source into off-screen 16:9 canvases, then composit
 npm test
 ```
 
-The unit suite (27 tests) covers project save/load round trips, interchange with the earlier `main` build (virtual demo, scene layer names, custom boxes, lower-third, ticker, ident tagline and scoreboard label titles, chroma, overlays, settings), legacy raw project files, live-only and asset-less source cleanup, reference repair, undo/redo history, coalescing and live bus/overlay preservation, stored-media cleanup after removed inputs leave undo/redo history, deck filtering and search, and Follow Program on-air resolution.
+The unit suite (56 tests) covers project save/load round trips, interchange with the earlier `main` build (virtual demo, scene layer names, custom boxes, lower-third, ticker, ident tagline and scoreboard label titles, chroma, overlays, settings), legacy raw project files, live-only and asset-less source cleanup, reference repair, undo/redo history, coalescing and live bus/overlay preservation, stored-media cleanup after removed inputs leave undo/redo history, deck filtering and search, and Follow Program on-air resolution. It also covers the optional Release 1.1 fields: channel audio normalization and clamping, gate envelope, fader gain with mute/solo/Follow Program, bus and headphone defaults, Output 2 normalization and fallback, multiview grid/paging/layout maths, optional-field round trips, dangling Output 2 reference reset, and undo/redo of channel audio, buses, and Output 2.
 
-The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 22 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Save and Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main file, Clean output with pop-out, WHIP form validation plus a mocked HTTP 500 rejection, IndexedDB cleanup of removed media after it leaves undo/redo history, and cleanup after a reload clears history. Buildkite runs it together with typecheck, unit tests, and build through the workflow in `.github/workflows/ci.yml`. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
+The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 27 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, mixer bus routing, headphone cue switching, channel processing with gain trim, EQ, compressor and gate, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Output 2 source switching, Save and Open round trip (including channel audio, bus/headphone settings, and Output 2), replay buffer and live replay clip, Production settings, Output 2 source restore, Multiview tally border pixels and pop-out, undo of a removed audio channel restoring its live meter and processing, import of an earlier-main file, Clean output with pop-out, WHIP form validation plus a mocked HTTP 500 rejection, IndexedDB cleanup of removed media after it leaves undo/redo history, and cleanup after a reload clears history. Buildkite runs it together with typecheck, unit tests, and build through the workflow in `.github/workflows/ci.yml`. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
 
 ## License
 

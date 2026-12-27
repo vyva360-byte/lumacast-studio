@@ -7,6 +7,7 @@ import { Header } from './components/Header';
 import { InputDeck } from './components/InputDeck';
 import { Modals } from './components/Modals';
 import { Monitors } from './components/Monitors';
+import { Multiview } from './components/Multiview';
 import { RightDock } from './components/RightDock';
 import { ScenesStrip } from './components/ScenesStrip';
 import { Toasts } from './components/Toasts';
@@ -36,6 +37,10 @@ export default function App() {
           state.toggleCleanOutput();
           return;
         }
+        if (state.multiviewOpen) {
+          state.toggleMultiview();
+          return;
+        }
         if (state.modal) {
           state.closeModal();
           return;
@@ -43,7 +48,7 @@ export default function App() {
         return;
       }
 
-      if (state.cleanOutput || state.modal || state.contextMenu) return;
+      if (state.cleanOutput || state.multiviewOpen || state.modal || state.contextMenu) return;
       if (isTextInput(event.target)) return;
       if (event.repeat) return;
 
@@ -148,6 +153,7 @@ export default function App() {
       </main>
       <Footer />
       <CleanOutput />
+      <Multiview />
       <Modals />
       <ContextMenu />
       {dragActive && (

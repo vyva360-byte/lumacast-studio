@@ -1041,3 +1041,70 @@
     opacity: 1;
   }
 }
+
+/* --------------------------------------------------------------- multiview */
+
+.mv-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.mv-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+.mv-legend-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.mv-legend-swatch.is-pgm {
+  background: var(--green);
+}
+
+.mv-legend-swatch.is-pvw {
+  background: var(--amber);
+}
+
+.mv-legend-swatch.is-ovr {
+  background: var(--lime);
+}
+
+.mv-page-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mv-page-btn {
+  padding: 0 7px;
+}
+
+.mv-page-label {
+  min-width: 40px;
+  color: var(--text-2);
+  font-size: 10px;
+  text-align: center;
+}
+
+.multiview-view:focus {
+  outline: none;
+}
+
+.multiview-view .clean-canvas {
+  pointer-events: none;
+}

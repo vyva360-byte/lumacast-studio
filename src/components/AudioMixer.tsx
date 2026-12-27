@@ -1,9 +1,11 @@
-import { useMemo, type CSSProperties } from 'react';
-import { Music, Volume2, VolumeX } from 'lucide-react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { Headphones, Music, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
+import { hasChannelProcessing, resolveAudioBuses, resolveChannelAudio } from '../lib/audio';
 import { collectOnAirIds } from '../lib/utils';
 import { pickFiles, updateInput } from '../state/actions';
 import { useStudio } from '../state/store';
-import type { InputDef, Project } from '../types';
+import type { AudioBusSettings, HeadphoneCue, InputDef, Project } from '../types';
+import { ChannelProcessing } from './ChannelFxPanel';
 import { TypeIcon, typeAccent, typeLabel } from './inputMeta';
 import { StereoMeter, Toggle } from './ui';
 
@@ -24,6 +26,8 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
   const liveTag = tag === 'ON AIR';
   const mutedTag = tag === 'MUTED' || tag === 'MUTED · SOLO';
   const accent = typeAccent(input.type);
+  const [open, setOpen] = useState(false);
+  const processing = hasChannelProcessing(resolveChannelAudio(input));
 
   return (
     <div className={`mix-channel ${onAir ? 'is-onair' : ''} ${input.muted && !input.solo ? 'is-muted' : ''}`}>
@@ -67,6 +71,16 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
           >
             S
           </button>
+          <button
+            type="button"
+            className={`mix-btn fx-btn ${processing ? 'is-on' : ''}`}
+            onClick={() => setOpen((value) => !value)}
+            title={`${open ? 'Hide' : 'Show'} EQ, compressor, gate, gain and bus sends for ${input.name}`}
+            aria-label={`Channel processing for ${input.name}`}
+            aria-expanded={open}
+          >
+            <SlidersHorizontal size={13} />
+          </button>
         </div>
         <input
           type="range"
@@ -82,6 +96,45 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
         <span className="fader-value mono">{Math.round(input.volume * 100)}%</span>
         <StereoMeter kind="input" inputId={input.id} size="sm" />
       </div>
+      {open && <ChannelProcessing input={input} />}
+    </div>
+  );
+}
+
+function BusCard({
+  bus,
+  label,
+  volume,
+  sources,
+  onChange,
+}: {
+  bus: 'a' | 'b';
+  label: string;
+  volume: number;
+  sources: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="mixer-bus-card panel-inset" data-bus={bus}>
+      <div className="mixer-bus-head">
+        <span className="panel-eyebrow">{label}</span>
+        <span className="mixer-bus-count">{sources} src</span>
+        <StereoMeter kind={bus} size="sm" />
+      </div>
+      <div className="mixer-bus-row">
+        <input
+          type="range"
+          className="fader"
+          min={0}
+          max={1}
+          step={0.01}
+          value={volume}
+          onChange={(event) => onChange(Number(event.target.value))}
+          aria-label={`${label} volume`}
+          style={{ '--val': `${volume * 100}%` } as CSSProperties}
+        />
+        <span className="fader-value mono">{Math.round(volume * 100)}%</span>
+      </div>
     </div>
   );
 }
@@ -91,6 +144,9 @@ export function AudioMixer() {
   const settings = project.settings;
   const setSettings = useStudio((s) => s.setSettings);
   const channels = project.inputs.filter((input) => input.hasAudio);
+  const buses = resolveAudioBuses(settings);
+  const setBuses = (patch: Partial<AudioBusSettings>) => setSettings({ audioBuses: { ...buses, ...patch } });
+  const countSources = (bus: 'a' | 'b') => channels.filter((input) => resolveChannelAudio(input).routing[bus]).length;
 
   return (
     <div className="mixer-pane">
@@ -121,6 +177,56 @@ export function AudioMixer() {
         </div>
       </div>
 
+      <div className="mixer-buses">
+        <BusCard bus="a" label="Bus A" volume={buses.aVolume} sources={countSources('a')} onChange={(aVolume) => setBuses({ aVolume })} />
+        <BusCard bus="b" label="Bus B" volume={buses.bVolume} sources={countSources('b')} onChange={(bVolume) => setBuses({ bVolume })} />
+      </div>
+
+      <div className="mixer-headphone-card panel-inset">
+        <div className="master-top">
+          <div className="master-title">
+            <span className="panel-eyebrow">HEADPHONE CUE</span>
+            <span className="master-sub">Local listening · Record and Stream stay on Master</span>
+          </div>
+          <StereoMeter kind="headphone" size="lg" />
+        </div>
+        <div className="cue-selector" role="group" aria-label="Headphone cue source">
+          {(['master', 'a', 'b'] as HeadphoneCue[]).map((cue) => {
+            const label = cue === 'master' ? 'Master' : `Bus ${cue.toUpperCase()}`;
+            const active = buses.headphoneCue === cue;
+            return (
+              <button
+                key={cue}
+                type="button"
+                className={active ? 'is-active' : ''}
+                aria-pressed={active}
+                onClick={() => setBuses({ headphoneCue: cue })}
+                title={`Listen to ${label} in the headphone cue`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="master-fader-row">
+          <span className="master-icon is-cue">
+            <Headphones size={15} />
+          </span>
+          <input
+            type="range"
+            className="fader fader-master"
+            min={0}
+            max={1}
+            step={0.01}
+            value={buses.headphoneVolume}
+            onChange={(event) => setBuses({ headphoneVolume: Number(event.target.value) })}
+            aria-label="Headphone volume"
+            style={{ '--val': `${buses.headphoneVolume * 100}%` } as CSSProperties}
+          />
+          <span className="fader-value mono">{Math.round(buses.headphoneVolume * 100)}%</span>
+        </div>
+      </div>
+
       <div className="mixer-list-head">
         <span className="panel-eyebrow">CHANNELS</span>
         <span className="mixer-count">{channels.length} {channels.length === 1 ? 'channel' : 'channels'}</span>
@@ -148,7 +254,7 @@ export function AudioMixer() {
       <div className="mixer-follow panel-inset">
         <div className="mixer-follow-copy">
           <strong>Follow Program</strong>
-          <span>Only sources that are on Program, in a Program scene, or on an active overlay reach Master.</span>
+          <span>Only sources that are on Program, in a Program scene, or on an active overlay keep their bus sends open.</span>
         </div>
         <Toggle
           checked={settings.autoFollow}
@@ -158,7 +264,10 @@ export function AudioMixer() {
       </div>
 
       <p className="pane-footnote">
-        Faders set each source's level at Master. Follow Program also gates non-on-air channels at Master, so it changes what you hear locally as well as what Record and Stream receive. Solo is a monitoring override: while any channel is soloed, other channels are muted at Master.
+        Faders set each source&apos;s level on the buses it sends to. Use the sliders button on a channel strip for gain trim, 3-band EQ,
+        compressor, noise gate and Master / Bus A / Bus B sends. Master feeds Record and Stream. The headphone cue plays through this
+        computer&apos;s local output and can listen to Master, Bus A or Bus B. Follow Program gates non-on-air channels on every bus, and Solo
+        mutes the other channels on every bus.
       </p>
     </div>
   );

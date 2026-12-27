@@ -44,6 +44,7 @@ interface StudioActions {
   closeModal: () => void;
   setContextMenu: (menu: ContextMenuState | null) => void;
   toggleCleanOutput: () => void;
+  toggleMultiview: () => void;
   toggleFtb: () => void;
 
   pushToast: (message: string, tone?: Toast['tone']) => void;
@@ -118,6 +119,7 @@ export const useStudio = create<StudioStore>((set, get) => {
     modal: null,
     contextMenu: null,
     cleanOutput: false,
+    multiviewOpen: false,
     ftb: false,
     record: { status: 'idle', startedAt: null },
     stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },
@@ -274,6 +276,7 @@ export const useStudio = create<StudioStore>((set, get) => {
     closeModal: () => set({ modal: null }),
     setContextMenu: (menu) => set({ contextMenu: menu }),
     toggleCleanOutput: () => set((s) => ({ cleanOutput: !s.cleanOutput })),
+    toggleMultiview: () => set((s) => ({ multiviewOpen: !s.multiviewOpen })),
     toggleFtb: () => set((s) => ({ ftb: !s.ftb })),
 
     pushToast: (message, tone = 'info') => {
@@ -361,6 +364,7 @@ export const useStudio = create<StudioStore>((set, get) => {
         modal: null,
         contextMenu: null,
         cleanOutput: false,
+        multiviewOpen: false,
         ftb: false,
         record: { status: 'idle', startedAt: null },
         stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },

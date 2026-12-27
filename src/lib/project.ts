@@ -1,4 +1,6 @@
+import { cloneChannelAudio, normalizeAudioBuses, normalizeChannelAudio } from './audio';
 import { LAYER_PRESETS, TRANSITION_LABELS } from './constants';
+import { normalizeOutput2 } from './outputs';
 import { clamp, presetBox, uid } from './utils';
 import { makeDefaultTitle } from '../state/seed';
 import type {
@@ -61,6 +63,8 @@ function normalizeSettings(raw: unknown): ProjectSettings {
   const width = clamp(Number(s.width) || 1280, 640, 3840);
   const height = clamp(Number(s.height) || 720, 360, 2160);
   const rawTransition = s.transitionDurationMs ?? s.transitionMs;
+  const audioBuses = normalizeAudioBuses(s.audioBuses);
+  const output2 = normalizeOutput2(s.output2);
   return {
     width: Math.round(width / 2) * 2,
     height: Math.round(height / 2) * 2,
@@ -68,6 +72,8 @@ function normalizeSettings(raw: unknown): ProjectSettings {
     transitionDurationMs: clamp(Math.round(Number(rawTransition) || 700), 100, 4000),
     masterVolume: clamp(typeof s.masterVolume === 'number' ? s.masterVolume : 0.82),
     autoFollow: Boolean(s.autoFollow),
+    ...(audioBuses ? { audioBuses } : {}),
+    ...(output2 ? { output2 } : {}),
   };
 }
 
@@ -216,6 +222,8 @@ function normalizeInput(raw: unknown): InputDef | null {
   const effects = normalizeEffects(raw.effects);
   if (effects) input.effects = effects;
   if (type === 'scene') input.sceneLayers = normalizeSceneLayers(raw.sceneLayers);
+  const audio = normalizeChannelAudio(raw.audio);
+  if (audio) input.audio = audio;
   if (LIVE_ONLY_TYPES.includes(type)) {
     input.loading = false;
     input.loadError = type !== 'scene';
@@ -254,9 +262,16 @@ export function cleanProjectReferences(project: Project): Project {
   if (!programId) programId = fallbackVisual();
   if (!previewId) previewId = fallbackVisual(programId) ?? programId;
 
+  let settings = project.settings;
+  const output2 = settings.output2;
+  if (output2?.source === 'input' && (!output2.inputId || !valid.has(output2.inputId))) {
+    settings = { ...settings, output2: { source: 'program' } };
+  }
+
   return {
     ...project,
     version: 1,
+    settings,
     inputs,
     programId,
     previewId,
@@ -290,6 +305,7 @@ export function cleanProjectForSave(project: Project): Project {
     if (input.title) copy.title = { ...input.title };
     if (input.chroma) copy.chroma = { ...input.chroma };
     if (input.effects) copy.effects = { ...input.effects };
+    if (input.audio) copy.audio = cloneChannelAudio(input.audio);
     if (input.sceneLayers) copy.sceneLayers = input.sceneLayers.map((layer) => ({ ...layer, ...(layer.box ? { box: { ...layer.box } } : {}) }));
     if (input.type === 'video') {
       copy.loop = input.loop !== false;
@@ -429,6 +445,7 @@ function toEarlierInput(input: InputDef, now: number): Record<string, unknown> {
     };
   }
   if (input.effects) out.effects = { ...input.effects };
+  if (input.audio) out.audio = cloneChannelAudio(input.audio);
   if (typeof input.kenBurns === 'boolean') out.kenBurns = input.kenBurns;
   if (input.sceneLayers) {
     out.sceneLayers = input.sceneLayers.map((layer) => ({ ...layer, ...(layer.box ? { box: { ...layer.box } } : {}) }));
@@ -475,6 +492,8 @@ function toInterchangeProject(project: Project): Record<string, unknown> {
       transitionMs: clean.settings.transitionDurationMs,
       masterVolume: clean.settings.masterVolume,
       autoFollow: clean.settings.autoFollow,
+      ...(clean.settings.audioBuses ? { audioBuses: { ...clean.settings.audioBuses } } : {}),
+      ...(clean.settings.output2 ? { output2: { ...clean.settings.output2 } } : {}),
     },
     // Fields below are kept for lossless round trips in this version. Earlier builds ignore them.
     transitionType: toEarlierTransition(clean.transitionType),

@@ -8,7 +8,7 @@ export function StereoMeter({
   inputId,
   size = 'sm',
 }: {
-  kind: 'master' | 'input';
+  kind: 'master' | 'input' | 'a' | 'b' | 'headphone';
   inputId?: string;
   size?: 'sm' | 'lg';
 }) {
@@ -23,7 +23,12 @@ export function StereoMeter({
       raf = requestAnimationFrame(tick);
       if (ts - last < 28) return;
       last = ts;
-      const levels = kind === 'master' ? audioEngine.getMasterLevels() : audioEngine.getInputLevels(inputId ?? '');
+      const levels =
+        kind === 'input'
+          ? audioEngine.getInputLevels(inputId ?? '')
+          : kind === 'master'
+            ? audioEngine.getMasterLevels()
+            : audioEngine.getBusLevels(kind);
       if (leftRef.current) leftRef.current.style.transform = `scaleY(${Math.max(0.012, levels.l)})`;
       if (rightRef.current) rightRef.current.style.transform = `scaleY(${Math.max(0.012, levels.r)})`;
       if (peakRef.current) peakRef.current.style.bottom = `${Math.min(97, levels.peak * 100)}%`;

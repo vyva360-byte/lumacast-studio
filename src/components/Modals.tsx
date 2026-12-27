@@ -674,7 +674,7 @@ function ShortcutsModal() {
     { keys: ['Ctrl', 'Z'], label: 'Undo the last edit' },
     { keys: ['Ctrl', 'Shift', 'Z'], label: 'Redo the last undone edit (Ctrl+Y also works)' },
     { keys: ['1', '…', '9'], label: 'Queue the matching visible input in the Input deck' },
-    { keys: ['Esc'], label: 'Exit clean output, close a dialog, or dismiss the menu' },
+    { keys: ['Esc'], label: 'Exit clean output or multiview, close a dialog, or dismiss the menu' },
   ];
   const mouse: { keys: string[]; label: string }[] = [
     { keys: ['Click'], label: 'Queue an input or scene in Preview' },

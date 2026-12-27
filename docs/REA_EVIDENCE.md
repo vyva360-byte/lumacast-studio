@@ -44,8 +44,8 @@ No vMix page markup, stylesheets, scripts, images, logos, or downloadable files 
 | Add Input variety | Camera, screen capture, video file, image, audio file, solid colour, built-in graphics, scenes, demo feeds | Implemented for browser-available sources; native capture cards and NDI are out of scope |
 | Inputs are organised into tabs | Filter chips (All, Live, Media, Graphics, Scenes) and a draggable deck | Implemented in a simplified form; manual tab creation and categories are not included |
 | Overlays above Program | Four overlay channels with full-frame and picture-in-picture layouts, active state, and Preview-to-empty-slot assignment | Implemented |
-| Audio mixer with inputs, master, meters | Web Audio mixer with per-input volume, mute, solo, stereo meters, master fader and meter, plus Follow Program (on-air-only send) | Implemented; EQ, compression, buses and headphones monitoring are not included |
-| Recording and External Output | MediaRecorder Program capture with master mix and automatic download; clean full-screen Output and pop-out browser window | Implemented with browser limits |
+| Audio mixer with inputs, master, meters | Web Audio mixer with per-input volume, mute, solo, stereo meters, gain trim, 3-band EQ, compressor, noise gate, and Master / Bus A / Bus B sends; master, Bus A and Bus B faders and meters; local headphone cue with Master / Bus A / Bus B selector and volume; Follow Program and Solo on every bus | Implemented; one audio device per page, no sidechain, insert effects, or extra EQ bands |
+| Recording and External Output | MediaRecorder Program capture with master mix and automatic download; clean full-screen Output and pop-out browser window; Multiview tally grid in-app and in a pop-out window, with 16-input pages; extra Output 2 window with Program/Preview/input source and visual output only | Implemented with browser limits |
 | Streaming | WHIP over WebRTC with optional bearer token and live statistics | Implemented for WHIP-capable endpoints; RTMP/SRT/NDI need an external relay |
 | Instant replay controller | Independent rolling 30-second Program buffer at 10 fps, mark in/out, presets, replay clips, queue and take live | Partially covered; simplified video-only replay, not full multi-angle replay |
 | Titles and graphics | Original lower third, scoreboard, news ticker and station ident with live text editing, style and accent controls | Implemented |
@@ -117,6 +117,27 @@ Not verified for the merged build:
 
 - A live Buildkite run of the latest commit (the workflow is restored for Buildkite GitHub Actions Compatibility; Buildkite build #1 on `02a4c9a` passed, but the new build after this commit needs a check in Buildkite).
 - Undo of a removed camera or screen input resuming its capture, and restoring disposed replay clip frames; see the README feature boundaries.
+
+### Release 1.1 audio mixer, Multiview and Output 2 (2026-12-27)
+
+- Mixer: each audio channel has an optional `audio` field (gain trim, 3-band EQ, compressor, noise gate, routing to Master, Bus A, and Bus B). Project settings have optional `audioBuses` (Bus A and Bus B volumes, headphone volume and cue). The Web Audio chain is source → gain trim → low shelf 180 Hz → peak 1 kHz → high shelf 6.5 kHz → compressor → noise gate → fader → three sends → Master / Bus A / Bus B. Master feeds only the recording and stream destination; the headphone cue selects Master, Bus A, or Bus B and plays through the local output device. Follow Program and Solo close the fader on every bus.
+- Multiview: one Canvas renderer places inputs in a centred 16:9 grid (up to 16 per page, fixed 4×4 pages above 16) with green Program, amber Preview, and lime active-overlay borders and pills. The in-app overlay and the pop-out window show the same grid; pages change every 9 seconds when there is more than one page.
+- Output 2: optional `settings.output2` selects Program, Preview, or an input. The pop-out window draws the selected source at the project format and is visual only. A missing or removed input reference resets to Program on load, save, and input removal.
+- Compatibility: all new project fields are optional and omitted when unset. Files from the earlier `main` build and earlier builds of this branch open unchanged; earlier-build fields stay in exported files and the earlier build ignores the new fields.
+
+Checks run on 2026-12-27:
+
+- `npm run typecheck` — passed.
+- `npm test` — 56 unit tests passed. New coverage: channel audio defaults, normalization, clamping and cloning; bus/headphone normalization; dB conversion; noise-gate envelope; fader gain with mute, solo and Follow Program; has-processing checks; Output 2 normalization, resolution, select values and labels; multiview grids for 0–33 inputs, page clamping/slicing, and 16:9 rect layout; optional-field save/open round trip, omission when unset, hand-edited value clamping, and dangling Output 2 reset; store undo/redo for channel audio and buses, live view toggles kept out of history, and Output 2 reset when its input is removed.
+- `npm run build` — passed.
+- `npm run test:browser` — 27 browser checks passed in headless Chromium with 0 page errors and 0 console errors. New checks: pad channel sends, Master meter falloff when the Master send closes, Bus A meter movement, headphone cue staying quiet on Master and rising on Bus A, Bus A and headphone volume sliders, channel strip validation of gain trim, EQ, compressor and gate readouts and switches, saved channel audio/bus/headphone/Output 2 values in the interchange file, restored mixer values after Open, Output 2 window defaulting to Program and switching to Preview, restored Output 2 Preview source and switching to an input, Multiview canvas pixels for green Program border, amber Preview border, lime overlay border, neutral plain cell, input count label, and the pop-out canvas, and removal followed by Undo of the unmuted pad channel (the live meter returns without another edit and saved processing returns). Chromium system libraries and fonts were extracted from Ubuntu packages under `/tmp` and supplied through `LD_LIBRARY_PATH` and `FONTCONFIG_FILE`, as in the earlier run.
+
+Not verified for Release 1.1:
+
+- Real listening on speakers or headphones: the sandbox has no audio device. Browser checks confirm meter levels, Web Audio routing changes, and persistence, not audible sound quality.
+- Separate hardware outputs or multi-device routing; the headphone cue shares the page's Web Audio output.
+- Multiview auto-advance and page buttons with more than 16 inputs in the browser; paging and grid maths are covered by unit tests, and the single-page tally pixels are covered by the browser smoke test.
+- A live Buildkite run of the Release 1.1 commit.
 
 Not verified in this environment:
 

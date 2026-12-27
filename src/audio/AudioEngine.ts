@@ -1,5 +1,14 @@
+import {
+  SILENT_GAIN,
+  dbToGain,
+  effectiveFaderGain,
+  gateEnvelope,
+  resolveAudioBuses,
+  resolveChannelAudio,
+  rmsToDb,
+} from '../lib/audio';
 import { collectOnAirIds } from '../lib/utils';
-import type { InputDef, StudioState } from '../types';
+import type { HeadphoneCue, InputDef, StudioState } from '../types';
 
 type SourceSpec =
   | { kind: 'element'; el: HTMLMediaElement }
@@ -7,11 +16,30 @@ type SourceSpec =
   | { kind: 'pad' }
   | { kind: 'empty' };
 
+interface StereoMeterNodes {
+  l: AnalyserNode;
+  r: AnalyserNode;
+  dataL: Float32Array<ArrayBuffer>;
+  dataR: Float32Array<ArrayBuffer>;
+}
+
 interface ChannelEntry {
   id: string;
   spec: SourceSpec;
   sourceNode: AudioNode | null;
-  gain: GainNode;
+  trim: GainNode;
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  comp: DynamicsCompressorNode;
+  preGate: AnalyserNode;
+  preGateData: Float32Array<ArrayBuffer>;
+  gate: GainNode;
+  gateLevel: number;
+  fader: GainNode;
+  sendMaster: GainNode;
+  sendA: GainNode;
+  sendB: GainNode;
   splitter: ChannelSplitterNode;
   analyserL: AnalyserNode;
   analyserR: AnalyserNode;
@@ -25,16 +53,24 @@ interface PendingInput {
   spec: SourceSpec;
 }
 
-const TARGET_GAIN = 0.0001;
+const TARGET_GAIN = SILENT_GAIN;
+const GATE_TICK_MS = 25;
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
-  private masterMeterL: AnalyserNode | null = null;
-  private masterMeterR: AnalyserNode | null = null;
-  private masterDataL: Float32Array<ArrayBuffer> = new Float32Array(256);
-  private masterDataR: Float32Array<ArrayBuffer> = new Float32Array(256);
+  private busA: GainNode | null = null;
+  private busB: GainNode | null = null;
+  private headphone: GainNode | null = null;
+  private masterMeter: StereoMeterNodes | null = null;
+  private busAMeter: StereoMeterNodes | null = null;
+  private busBMeter: StereoMeterNodes | null = null;
+  private headphoneMeter: StereoMeterNodes | null = null;
   private mediaDest: MediaStreamAudioDestinationNode | null = null;
+  private cue: HeadphoneCue = 'master';
+  private cueNode: GainNode | null = null;
+  private gateTimer: number | null = null;
+  private lastState: StudioState | null = null;
   private pending = new Map<string, PendingInput>();
   private entries = new Map<string, ChannelEntry>();
   private freqScratch: Uint8Array<ArrayBuffer> | null = null;
@@ -73,34 +109,50 @@ export class AudioEngine {
     const ctx = new Ctor({ latencyHint: 'interactive' });
     this.ctx = ctx;
 
-    const master = ctx.createGain();
-    master.gain.value = 0.8;
-    // Explicit stereo keeps mono sources centred on both master meter channels.
-    master.channelCount = 2;
-    master.channelCountMode = 'explicit';
-    master.channelInterpretation = 'speakers';
+    // Master feeds Record and Stream. Bus A and Bus B are alternate mixes. Headphone cue is
+    // the local listening output and selects one of the three buses.
+    const master = this.makeStereoGain(ctx, 0.82);
     this.master = master;
-
-    const splitter = ctx.createChannelSplitter(2);
-    master.connect(splitter);
-    this.masterMeterL = this.makeAnalyser(ctx);
-    this.masterMeterR = this.makeAnalyser(ctx);
-    splitter.connect(this.masterMeterL, 0);
-    splitter.connect(this.masterMeterR, 1);
-    this.masterDataL = new Float32Array(this.masterMeterL.fftSize);
-    this.masterDataR = new Float32Array(this.masterMeterR.fftSize);
-
-    master.connect(ctx.destination);
+    this.masterMeter = this.makeStereoMeter(ctx, master);
     this.mediaDest = ctx.createMediaStreamDestination();
     master.connect(this.mediaDest);
 
+    this.busA = this.makeStereoGain(ctx, 0.82);
+    this.busAMeter = this.makeStereoMeter(ctx, this.busA);
+    this.busB = this.makeStereoGain(ctx, 0.82);
+    this.busBMeter = this.makeStereoMeter(ctx, this.busB);
+
+    this.headphone = this.makeStereoGain(ctx, 1);
+    this.headphoneMeter = this.makeStereoMeter(ctx, this.headphone);
+    this.headphone.connect(ctx.destination);
+    this.cue = 'master';
+    this.cueNode = null;
+    this.updateCue('master');
+
+    if (typeof window !== 'undefined' && this.gateTimer == null) {
+      this.gateTimer = window.setInterval(() => this.processGates(), GATE_TICK_MS);
+    }
+
     // Build any sources that were registered before a user gesture unlocked audio.
     for (const [id, pending] of this.pending) {
-      this.createEntry(id, pending.spec);
+      this.createEntry(id, pending.spec, pending.input);
     }
     this.pending.clear();
 
+    // Apply the stored mix (master, buses, headphone cue, channel FX) to a context created late.
+    if (this.lastState) this.updateMix(this.lastState);
+
     return ctx;
+  }
+
+  private makeStereoGain(ctx: AudioContext, value: number): GainNode {
+    const gain = ctx.createGain();
+    gain.gain.value = value;
+    // Explicit stereo keeps mono sources centred on both meter channels.
+    gain.channelCount = 2;
+    gain.channelCountMode = 'explicit';
+    gain.channelInterpretation = 'speakers';
+    return gain;
   }
 
   private makeAnalyser(ctx: AudioContext): AnalyserNode {
@@ -108,6 +160,38 @@ export class AudioEngine {
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.72;
     return analyser;
+  }
+
+  private makeStereoMeter(ctx: AudioContext, source: AudioNode): StereoMeterNodes {
+    const splitter = ctx.createChannelSplitter(2);
+    source.connect(splitter);
+    const l = this.makeAnalyser(ctx);
+    const r = this.makeAnalyser(ctx);
+    splitter.connect(l, 0);
+    splitter.connect(r, 1);
+    return { l, r, dataL: new Float32Array(l.fftSize), dataR: new Float32Array(r.fftSize) };
+  }
+
+  private updateCue(cue: HeadphoneCue): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.headphone) return;
+    const next = cue === 'a' ? this.busA : cue === 'b' ? this.busB : this.master;
+    if (!next) return;
+    if (this.cue === cue && this.cueNode === next) return;
+    if (this.cueNode) {
+      try {
+        this.cueNode.disconnect(this.headphone);
+      } catch {
+        // The connection may already be gone.
+      }
+    }
+    try {
+      next.connect(this.headphone);
+    } catch {
+      // ignore
+    }
+    this.cue = cue;
+    this.cueNode = next;
   }
 
   attachElement(input: InputDef, el: HTMLMediaElement): void {
@@ -130,28 +214,77 @@ export class AudioEngine {
     this.detachEntry(input.id, false);
     this.ensure();
     if (this.ctx) {
-      this.createEntry(input.id, spec);
+      this.createEntry(input.id, spec, input);
     } else {
       this.pending.set(input.id, { input, spec });
     }
   }
 
-  private createEntry(id: string, spec: SourceSpec): void {
+  private createEntry(id: string, spec: SourceSpec, input?: InputDef): void {
     const ctx = this.ctx;
     const master = this.master;
-    if (!ctx || !master || this.entries.has(id)) return;
+    const busA = this.busA;
+    const busB = this.busB;
+    if (!ctx || !master || !busA || !busB || this.entries.has(id)) return;
 
-    const gain = ctx.createGain();
-    gain.gain.value = TARGET_GAIN;
-    // Up-mix mono microphones and the synth pad to stereo so both meters show the signal.
-    gain.channelCount = 2;
-    gain.channelCountMode = 'explicit';
-    gain.channelInterpretation = 'speakers';
-    gain.connect(master);
+    // Channel chain: source -> gain trim -> 3-band EQ -> compressor -> gate -> fader -> sends.
+    const trim = ctx.createGain();
+    trim.gain.value = 1;
+
+    const eqLow = ctx.createBiquadFilter();
+    eqLow.type = 'lowshelf';
+    eqLow.frequency.value = 180;
+    eqLow.gain.value = 0;
+
+    const eqMid = ctx.createBiquadFilter();
+    eqMid.type = 'peaking';
+    eqMid.frequency.value = 1000;
+    eqMid.Q.value = 0.9;
+    eqMid.gain.value = 0;
+
+    const eqHigh = ctx.createBiquadFilter();
+    eqHigh.type = 'highshelf';
+    eqHigh.frequency.value = 6500;
+    eqHigh.gain.value = 0;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -24;
+    comp.knee.value = 6;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.006;
+    comp.release.value = 0.18;
+
+    const gate = ctx.createGain();
+    gate.gain.value = 1;
+    const preGate = this.makeAnalyser(ctx);
+
+    // The fader carries volume, mute, solo and Follow Program, then feeds the three bus sends.
+    const fader = this.makeStereoGain(ctx, TARGET_GAIN);
+    const sendMaster = ctx.createGain();
+    sendMaster.gain.value = 1;
+    const sendA = ctx.createGain();
+    sendA.gain.value = 0;
+    const sendB = ctx.createGain();
+    sendB.gain.value = 0;
+
     const splitter = ctx.createChannelSplitter(2);
-    gain.connect(splitter);
     const analyserL = this.makeAnalyser(ctx);
     const analyserR = this.makeAnalyser(ctx);
+
+    trim.connect(eqLow);
+    eqLow.connect(eqMid);
+    eqMid.connect(eqHigh);
+    eqHigh.connect(comp);
+    comp.connect(gate);
+    comp.connect(preGate);
+    gate.connect(fader);
+    fader.connect(sendMaster);
+    fader.connect(sendA);
+    fader.connect(sendB);
+    sendMaster.connect(master);
+    sendA.connect(busA);
+    sendB.connect(busB);
+    fader.connect(splitter);
     splitter.connect(analyserL, 0);
     splitter.connect(analyserR, 1);
 
@@ -162,11 +295,11 @@ export class AudioEngine {
       if (spec.kind === 'element') {
         spec.el.volume = 1;
         sourceNode = ctx.createMediaElementSource(spec.el);
-        sourceNode.connect(gain);
+        sourceNode.connect(trim);
       } else if (spec.kind === 'stream') {
         if (spec.stream.getAudioTracks().length > 0) {
           sourceNode = ctx.createMediaStreamSource(spec.stream);
-          sourceNode.connect(gain);
+          sourceNode.connect(trim);
         }
       } else if (spec.kind === 'pad') {
         const bus = ctx.createGain();
@@ -176,7 +309,7 @@ export class AudioEngine {
         filter.frequency.value = 760;
         filter.Q.value = 0.8;
         bus.connect(filter);
-        filter.connect(gain);
+        filter.connect(trim);
 
         const voices: { freq: number; type: OscillatorType; level: number; detune: number }[] = [
           { freq: 110, type: 'sine', level: 0.34, detune: -5 },
@@ -223,7 +356,19 @@ export class AudioEngine {
       id,
       spec,
       sourceNode,
-      gain,
+      trim,
+      eqLow,
+      eqMid,
+      eqHigh,
+      comp,
+      preGate,
+      preGateData: new Float32Array(preGate.fftSize),
+      gate,
+      gateLevel: 1,
+      fader,
+      sendMaster,
+      sendA,
+      sendB,
       splitter,
       analyserL,
       analyserR,
@@ -232,6 +377,18 @@ export class AudioEngine {
       oscillators,
     };
     this.entries.set(id, entry);
+
+    // Apply the current mix right away so a channel attached after an Undo, Redo or project open
+    // starts with its saved gain, FX, routing and fader state instead of waiting for the next edit.
+    if (this.lastState) {
+      const state = this.lastState;
+      const source = state.project.inputs.find((item) => item.id === id) ?? input;
+      if (source) {
+        const channels = state.project.inputs.filter((item) => item.hasAudio);
+        const soloActive = channels.some((item) => item.solo);
+        this.applyChannelState(entry, source, state, ctx.currentTime, soloActive, collectOnAirIds(state.project));
+      }
+    }
   }
 
   private detachEntry(id: string, removePending = true): void {
@@ -247,13 +404,32 @@ export class AudioEngine {
         }
         osc.disconnect();
       });
-      entry.sourceNode?.disconnect();
-      entry.gain.disconnect();
-      entry.splitter.disconnect();
-      entry.analyserL.disconnect();
-      entry.analyserR.disconnect();
+      const nodes: (AudioNode | null)[] = [
+        entry.sourceNode,
+        entry.trim,
+        entry.eqLow,
+        entry.eqMid,
+        entry.eqHigh,
+        entry.comp,
+        entry.preGate,
+        entry.gate,
+        entry.fader,
+        entry.sendMaster,
+        entry.sendA,
+        entry.sendB,
+        entry.splitter,
+        entry.analyserL,
+        entry.analyserR,
+      ];
+      for (const node of nodes) {
+        try {
+          node?.disconnect();
+        } catch {
+          // Nodes may already be disconnected.
+        }
+      }
     } catch {
-      // Nodes may already be disconnected.
+      // ignore
     }
     this.entries.delete(id);
     this.smooth.delete(id);
@@ -270,13 +446,20 @@ export class AudioEngine {
   }
 
   updateMix(state: StudioState): void {
+    this.lastState = state;
     const ctx = this.ctx;
     const master = this.master;
     if (!ctx || !master) return;
 
     const now = ctx.currentTime;
     const project = state.project;
-    master.gain.setTargetAtTime(Math.max(0.0001, project.settings.masterVolume), now, 0.025);
+    master.gain.setTargetAtTime(Math.max(TARGET_GAIN, project.settings.masterVolume), now, 0.025);
+
+    const buses = resolveAudioBuses(project.settings);
+    this.busA?.gain.setTargetAtTime(Math.max(TARGET_GAIN, buses.aVolume), now, 0.025);
+    this.busB?.gain.setTargetAtTime(Math.max(TARGET_GAIN, buses.bVolume), now, 0.025);
+    this.headphone?.gain.setTargetAtTime(Math.max(TARGET_GAIN, buses.headphoneVolume), now, 0.025);
+    this.updateCue(buses.headphoneCue);
 
     const channels = project.inputs.filter((i) => i.hasAudio);
     const soloActive = channels.some((i) => i.solo);
@@ -285,20 +468,83 @@ export class AudioEngine {
     for (const input of channels) {
       const entry = this.entries.get(input.id);
       if (!entry) continue;
-      let gain = input.volume;
-      if (soloActive) {
-        if (!input.solo) gain = 0;
-      } else if (input.muted) {
-        gain = 0;
-      }
-      if (project.settings.autoFollow && !onAir.has(input.id)) gain = 0;
-      entry.gain.gain.setTargetAtTime(Math.max(TARGET_GAIN, gain), now, 0.03);
+      this.applyChannelState(entry, input, state, now, soloActive, onAir);
     }
 
-    for (const id of this.entries.keys()) {
+    for (const [id, entry] of this.entries) {
       if (!channels.some((c) => c.id === id)) {
-        const entry = this.entries.get(id);
-        entry?.gain.gain.setTargetAtTime(TARGET_GAIN, now, 0.03);
+        entry.fader.gain.setTargetAtTime(TARGET_GAIN, now, 0.03);
+      }
+    }
+  }
+
+  /** Applies one channel's trim, EQ, dynamics, routing and fader gain to its Web Audio nodes. */
+  private applyChannelState(
+    entry: ChannelEntry,
+    input: InputDef,
+    state: StudioState,
+    now: number,
+    soloActive: boolean,
+    onAir: { has(id: string): boolean },
+  ): void {
+    const cfg = resolveChannelAudio(input);
+    entry.trim.gain.setTargetAtTime(dbToGain(cfg.gainDb), now, 0.02);
+    entry.eqLow.gain.setTargetAtTime(cfg.eq.low, now, 0.02);
+    entry.eqMid.gain.setTargetAtTime(cfg.eq.mid, now, 0.02);
+    entry.eqHigh.gain.setTargetAtTime(cfg.eq.high, now, 0.02);
+
+    if (cfg.compressor.enabled) {
+      entry.comp.threshold.setTargetAtTime(cfg.compressor.threshold, now, 0.02);
+      entry.comp.ratio.setTargetAtTime(cfg.compressor.ratio, now, 0.02);
+      entry.comp.knee.setTargetAtTime(6, now, 0.02);
+    } else {
+      // Threshold 0 dB with ratio 1 leaves the signal effectively uncompressed.
+      entry.comp.threshold.setTargetAtTime(0, now, 0.02);
+      entry.comp.ratio.setTargetAtTime(1, now, 0.02);
+      entry.comp.knee.setTargetAtTime(0, now, 0.02);
+    }
+
+    if (!cfg.gate.enabled && entry.gateLevel !== 1) {
+      entry.gateLevel = 1;
+      entry.gate.gain.setTargetAtTime(1, now, 0.01);
+    }
+
+    const gain = effectiveFaderGain({
+      volume: input.volume,
+      muted: input.muted,
+      solo: input.solo,
+      soloActive,
+      autoFollow: state.project.settings.autoFollow,
+      onAir: onAir.has(input.id),
+    });
+    entry.fader.gain.setTargetAtTime(gain, now, 0.03);
+    entry.sendMaster.gain.setTargetAtTime(cfg.routing.master ? 1 : 0, now, 0.02);
+    entry.sendA.gain.setTargetAtTime(cfg.routing.a ? 1 : 0, now, 0.02);
+    entry.sendB.gain.setTargetAtTime(cfg.routing.b ? 1 : 0, now, 0.02);
+  }
+
+  private processGates(): void {
+    const ctx = this.ctx;
+    const state = this.lastState;
+    if (!ctx || !state || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    for (const input of state.project.inputs) {
+      if (!input.hasAudio) continue;
+      const entry = this.entries.get(input.id);
+      if (!entry) continue;
+      const gate = resolveChannelAudio(input).gate;
+      if (!gate.enabled) {
+        if (entry.gateLevel !== 1) {
+          entry.gateLevel = 1;
+          entry.gate.gain.setTargetAtTime(1, now, 0.01);
+        }
+        continue;
+      }
+      const levelDb = rmsToDb(this.readRms(entry.preGate, entry.preGateData));
+      const next = gateEnvelope(entry.gateLevel, levelDb, gate, GATE_TICK_MS);
+      if (Math.abs(next - entry.gateLevel) > 0.0015) {
+        entry.gateLevel = next;
+        entry.gate.gain.setTargetAtTime(next, now, 0.012);
       }
     }
   }
@@ -314,39 +560,36 @@ export class AudioEngine {
     return Math.min(1, Math.pow(Math.min(1, raw * 4.2), 0.62));
   }
 
-  getInputLevels(id: string): { l: number; r: number; peak: number } {
-    const entry = this.entries.get(id);
-    if (!entry || !this.ctx || this.ctx.state !== 'running') return { l: 0, r: 0, peak: 0 };
-    const rawL = this.shape(this.readRms(entry.analyserL, entry.dataL));
-    const rawR = this.shape(this.readRms(entry.analyserR, entry.dataR));
+  private readLevels(key: string, meter: StereoMeterNodes | null): { l: number; r: number; peak: number } {
+    if (!this.ctx || this.ctx.state !== 'running' || !meter) return { l: 0, r: 0, peak: 0 };
+    const rawL = this.shape(this.readRms(meter.l, meter.dataL));
+    const rawR = this.shape(this.readRms(meter.r, meter.dataR));
     const now = performance.now();
-    const prev = this.smooth.get(id) ?? { l: 0, r: 0, peak: 0, at: now };
+    const prev = this.smooth.get(key) ?? { l: 0, r: 0, peak: 0, at: now };
     const dt = Math.min(0.2, Math.max(0.001, (now - prev.at) / 1000));
     const decay = Math.pow(0.12, dt);
     const l = Math.max(rawL, prev.l * decay);
     const r = Math.max(rawR, prev.r * decay);
     const peak = Math.max(Math.max(l, r), prev.peak - dt * 0.45);
     const next = { l, r, peak: Math.max(0, peak), at: now };
-    this.smooth.set(id, next);
+    this.smooth.set(key, next);
     return { l, r, peak: next.peak };
   }
 
+  getInputLevels(id: string): { l: number; r: number; peak: number } {
+    const entry = this.entries.get(id);
+    if (!entry) return { l: 0, r: 0, peak: 0 };
+    return this.readLevels(id, { l: entry.analyserL, r: entry.analyserR, dataL: entry.dataL, dataR: entry.dataR });
+  }
+
   getMasterLevels(): { l: number; r: number; peak: number } {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.masterMeterL || !this.masterMeterR) {
-      return { l: 0, r: 0, peak: 0 };
-    }
-    const rawL = this.shape(this.readRms(this.masterMeterL, this.masterDataL));
-    const rawR = this.shape(this.readRms(this.masterMeterR, this.masterDataR));
-    const now = performance.now();
-    const prev = this.smooth.get('__master') ?? { l: 0, r: 0, peak: 0, at: now };
-    const dt = Math.min(0.2, Math.max(0.001, (now - prev.at) / 1000));
-    const decay = Math.pow(0.12, dt);
-    const l = Math.max(rawL, prev.l * decay);
-    const r = Math.max(rawR, prev.r * decay);
-    const peak = Math.max(Math.max(l, r), prev.peak - dt * 0.45);
-    const next = { l, r, peak: Math.max(0, peak), at: now };
-    this.smooth.set('__master', next);
-    return { l, r, peak: next.peak };
+    return this.readLevels('__master', this.masterMeter);
+  }
+
+  getBusLevels(bus: 'a' | 'b' | 'headphone'): { l: number; r: number; peak: number } {
+    if (bus === 'a') return this.readLevels('__bus-a', this.busAMeter);
+    if (bus === 'b') return this.readLevels('__bus-b', this.busBMeter);
+    return this.readLevels('__headphone', this.headphoneMeter);
   }
 
   getSpectrum(id: string, bins: number): number[] {

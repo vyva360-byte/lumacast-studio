@@ -52,6 +52,10 @@
   .insp-inline-field .input {
     width: 160px;
   }
+
+  .mv-legend {
+    display: none;
+  }
 }
 
 @media (max-width: 880px) {
@@ -133,7 +137,16 @@
   .app-footer {
     position: sticky;
     bottom: 0;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    height: auto;
     min-height: 50px;
+    padding: 7px 10px;
+  }
+
+  .footer-group {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 }
 

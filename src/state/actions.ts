@@ -639,6 +639,7 @@ export async function loadProjectFile(file: File): Promise<void> {
     modal: null,
     contextMenu: null,
     cleanOutput: false,
+    multiviewOpen: false,
     ftb: false,
     record: { status: 'idle', startedAt: null },
     stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },
