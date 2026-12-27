@@ -42,7 +42,7 @@ npm run build
 npm run preview
 ```
 
-Other scripts: `npm run typecheck`, `npm test`, and `npm run test:browser` (a Playwright smoke test; run `npm run build` first and install Chromium once with `npx playwright install chromium`). The Buildkite pipeline in `.buildkite/pipeline.yml` runs typecheck, unit tests, build, and the browser smoke test in a Node 22 container. Branch and pull request triggers are set in the Buildkite pipeline settings.
+Other scripts: `npm run typecheck`, `npm test`, and `npm run test:browser` (a Playwright smoke test; run `npm run build` first and install Chromium once with `npx playwright install chromium`). The workflow in `.github/workflows/ci.yml` runs typecheck, unit tests, build, and the browser smoke test on Buildkite through GitHub Actions Compatibility. Buildkite starts builds on pushes to `main` and `freebuff/**` branches and on same-repository pull requests. For a manual run, use New Build → Run a workflow in Buildkite on a branch that matches the push filter.
 
 Camera and screen capture need `http://localhost` or HTTPS. Use a current Chromium browser (Chrome or Edge) for the widest codec support.
 
@@ -131,8 +131,8 @@ docs/
   REA_EVIDENCE.md            Research method, public sources, implementation map, QA notes
   screenshot.png             Studio screenshot
 public/demo/                 Original demo still images and favicon
-.buildkite/
-  pipeline.yml               Buildkite CI: typecheck, unit tests, build, browser smoke
+.github/workflows/
+  ci.yml                     CI workflow, run on Buildkite runners
 ```
 
 The compositor renders every source into off-screen 16:9 canvases, then composites Preview and Program into registered display canvases. Transitions are computed per frame from captured source baselines, so overlays stay above an in-flight transition. Audio nodes are created once and reconnected by input id; master output feeds both the on-page analyser and the MediaStream destination used by recording and WHIP.
@@ -145,7 +145,7 @@ npm test
 
 The unit suite (27 tests) covers project save/load round trips, interchange with the earlier `main` build (virtual demo, scene layer names, custom boxes, lower-third, ticker, ident tagline and scoreboard label titles, chroma, overlays, settings), legacy raw project files, live-only and asset-less source cleanup, reference repair, undo/redo history, coalescing and live bus/overlay preservation, stored-media cleanup after removed inputs leave undo/redo history, deck filtering and search, and Follow Program on-air resolution.
 
-The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 22 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Save and Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main file, Clean output with pop-out, WHIP form validation plus a mocked HTTP 500 rejection, IndexedDB cleanup of removed media after it leaves undo/redo history, and cleanup after a reload clears history. The Buildkite pipeline runs it together with typecheck, unit tests, and build. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
+The browser smoke test (`npm run build && npm run test:browser`) starts the production preview and drives Chromium with Playwright. It checks 22 flows: seeded render, Cut/Take/transition, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live title edit and overlay toggle pixels, undo/redo keeping live Program and overlay on/off state, input search and digit shortcuts, mixer meters, image and video drag-and-drop, video Loop and speed controls, undo of a removed media input, recording and Recordings, Save and Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main file, Clean output with pop-out, WHIP form validation plus a mocked HTTP 500 rejection, IndexedDB cleanup of removed media after it leaves undo/redo history, and cleanup after a reload clears history. Buildkite runs it together with typecheck, unit tests, and build through the workflow in `.github/workflows/ci.yml`. See [docs/REA_EVIDENCE.md](docs/REA_EVIDENCE.md) for QA notes.
 
 ## License
 
