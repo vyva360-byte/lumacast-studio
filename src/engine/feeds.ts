@@ -59,7 +59,7 @@ function drawVignette(ctx: CanvasRenderingContext2D, W: number, H: number, stren
   ctx.fillRect(0, 0, W, H);
 }
 
-function drawImageFeed(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, kind: 'wide' | 'skyline' | 'guest'): void {
+function drawImageFeed(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, kind: 'wide' | 'skyline' | 'guest' | 'virtual'): void {
   const img = getDemoImage(kind);
   if (!img) {
     drawPlaceholder(ctx, W, H, 'STUDIO FEED', 'Loading demo source…');
@@ -103,6 +103,15 @@ function drawImageFeed(ctx: CanvasRenderingContext2D, W: number, H: number, time
     ctx.fill();
     ctx.restore();
     drawVignette(ctx, W, H, 0.36);
+  } else if (kind === 'virtual') {
+    drawKenBurns(ctx, img, W, H, time, 3.1, 1.08);
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, 'rgba(18, 74, 128, 0.4)');
+    g.addColorStop(0.55, 'rgba(30, 42, 96, 0.22)');
+    g.addColorStop(1, 'rgba(96, 44, 148, 0.38)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    drawVignette(ctx, W, H, 0.44);
   } else {
     drawKenBurns(ctx, img, W, H, time, 2.2, 1.1);
     const g = ctx.createRadialGradient(W * 0.28, H * 0.3, 0, W * 0.28, H * 0.3, W * 0.6);
@@ -340,6 +349,9 @@ export function drawDemoFeed(ctx: CanvasRenderingContext2D, kind: DemoKind | und
       break;
     case 'guest':
       drawImageFeed(ctx, W, H, time, 'guest');
+      break;
+    case 'virtual':
+      drawImageFeed(ctx, W, H, time, 'virtual');
       break;
     case 'bars':
       drawBars(ctx, W, H, time);

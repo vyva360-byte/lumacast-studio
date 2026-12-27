@@ -93,6 +93,24 @@ Additional checks after the first audit pass:
 - More than 12 replay clips keep the replay list, input deck, and runtime library in sync
 - A real OS file picker opened a saved project and a malformed file, and pointer drags reordered input tiles and moved the T-bar with commit and cancel at the halfway threshold (verified in a browser automation pass)
 
+### Merge with the earlier `main` build (2026-12-27)
+
+The branch merged selected features from the earlier LumaCast Studio build on `main` while keeping this branch's features: undo/redo history, the Playwright browser smoke script and GitHub Actions workflow, window-level file drag-and-drop, video loop and playback speed controls, input search, and project interchange with the earlier `main` build.
+
+Checks run on 2026-12-27:
+
+- `npm run typecheck` — passed.
+- `npm test` — 22 unit tests passed: project round trips, earlier-main import/export compatibility (including ident taglines and scoreboard labels), legacy raw project files, validation, reference repair, undo/redo, coalescing, live bus and overlay on/off preservation, deck search/filtering, and Follow Program on-air resolution.
+- `npm run build` — passed.
+- `npm run test:browser` — 20 browser checks passed in headless Chromium with 0 page errors and 0 console errors: seeded render, Cut/Take and transition effect, T-bar keyboard mix and scene render, add with button and keyboard undo/redo, live lower-third edit with canvas pixel checks and overlay toggle, undo/redo keeping live Program and overlay on/off state, search with digit shortcuts, mixer pad meters, drag-and-drop image and generated WebM video, video Loop/speed card, undo of a removed media input rehydrated from IndexedDB, recording, Save/Open round trip, replay buffer and live replay clip, Production settings, import of an earlier-main interchange file, Clean output with the pop-out window, and WHIP form validation plus a mocked HTTP 500 rejection. This sandbox lacks Chromium system libraries and fonts and has no root; the run used libraries and fonts extracted from Ubuntu packages under `/tmp` through `LD_LIBRARY_PATH` and `FONTCONFIG_FILE`. The GitHub workflow installs Chromium and its system dependencies normally with `npx playwright install --with-deps chromium`.
+- Project files exported by this branch were checked against the field shape of the earlier `main` build in unit tests and in the browser smoke test; test fixtures exercise earlier-main scene lists, layer preset names, `virtualBackground`, lower-third, ticker, ident and scoreboard titles, overlay object arrays, `transitionMs`, and the virtual demo kind.
+- Undo/redo stores edit snapshots while preserving current Program and Preview buses and overlay on/off state, detaches media for inputs removed by a history step, and reattaches media restored from IndexedDB. Regression tests cover both confirmed failure modes (an effect edit undo after a live Cut, and a headline undo after a live overlay toggle).
+
+Not verified for the merged build:
+
+- A live run of the GitHub Actions workflow itself (the workflow file is added here; its steps match the checks run locally).
+- Undo of a removed camera or screen input resuming its capture, and restoring disposed replay clip frames; see the README feature boundaries.
+
 Not verified in this environment:
 
 - Camera and screen capture permission flows (no device or user consent available in the cloud browser)

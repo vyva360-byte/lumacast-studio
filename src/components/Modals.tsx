@@ -147,7 +147,7 @@ function AddInputModal() {
         <Info size={14} />
         <span>
           Camera and screen captures stay on this device. Imported files are kept in this browser’s local asset store so
-          they reopen with your project.
+          they reopen with your project. You can also drag video, image, and audio files straight onto the window.
         </span>
       </div>
     </ModalShell>
@@ -164,7 +164,7 @@ function SceneLayoutPreview({ layers, inputs }: { layers: SceneLayer[]; inputs: 
           <span className="layout-empty">Add a layer to preview the layout</span>
         ) : (
           layers.map((layer, index) => {
-            const box = presetBox(layer.preset);
+            const box = layer.box ?? presetBox(layer.preset);
             const source = inputs.find((item) => item.id === layer.inputId);
             return (
               <div
@@ -671,6 +671,8 @@ function ShortcutsModal() {
     { keys: ['T'], label: 'Take Preview with the selected transition' },
     { keys: ['F'], label: 'Toggle fade to black (FTB)' },
     { keys: ['R'], label: 'Start or stop recording' },
+    { keys: ['Ctrl', 'Z'], label: 'Undo the last edit' },
+    { keys: ['Ctrl', 'Shift', 'Z'], label: 'Redo the last undone edit (Ctrl+Y also works)' },
     { keys: ['1', '…', '9'], label: 'Queue the matching visible input in the Input deck' },
     { keys: ['Esc'], label: 'Exit clean output, close a dialog, or dismiss the menu' },
   ];
@@ -730,7 +732,7 @@ function ShortcutsModal() {
       </div>
       <div className="callout">
         <Info size={15} />
-        <span>Single-key shortcuts are paused while you type in a text field. Press T-bar with the mouse and release it past halfway to complete the transition, or before halfway to cancel.</span>
+        <span>Single-key shortcuts are paused while you type in a text field, while a dialog is open, or while Clean output is showing. Undo and redo work in every panel, including faders and colour pickers. Press T-bar with the mouse and release it past halfway to complete the transition, or before halfway to cancel.</span>
       </div>
     </ModalShell>
   );

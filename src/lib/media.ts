@@ -63,7 +63,8 @@ export async function attachBlobInput(input: InputDef, blob: Blob): Promise<void
   // Video files (camera-style inputs are handled by attachStreamInput).
   const video = document.createElement('video');
   video.src = url;
-  video.loop = true;
+  video.loop = input.loop !== false;
+  video.playbackRate = Math.min(2, Math.max(0.25, input.playbackRate ?? 1));
   video.autoplay = true;
   video.playsInline = true;
   video.setAttribute('playsinline', '');

@@ -8,11 +8,17 @@ function projectWith(inputs: InputDef[], patch: Partial<Project> = {}): Project 
   return { ...createSeedProject(), inputs, ...patch };
 }
 
+const EARLIER_INPUT_TYPES = ['camera', 'screen', 'video', 'image', 'audio', 'color', 'title', 'scene', 'replay', 'demo'];
+const EARLIER_LAYER_PRESETS = ['full', 'pip-br', 'pip-bl', 'pip-tr', 'pip-tl', 'split-left', 'split-right', 'lower-third', 'custom'];
+
 describe('project file round trip', () => {
   it('keeps every seeded input through serialize and parse', () => {
     const seed = createSeedProject();
-    const saved = serializeProject(seed);
-    const reopened = parseProjectFile(JSON.stringify(saved));
+    const raw = serializeProject(seed);
+    const file = JSON.parse(raw);
+    expect(file.format).toBe('lumacast');
+    expect(file.version).toBe(1);
+    const reopened = parseProjectFile(raw);
 
     expect(reopened.name).toBe('Evening Edition');
     expect(reopened.inputs.map((i) => i.id)).toEqual(seed.inputs.map((i) => i.id));
@@ -32,8 +38,13 @@ describe('project file round trip', () => {
       { id: 'img-saved', type: 'image', name: 'Saved image', assetId: 'asset-1', hasAudio: false, volume: 1, muted: false },
       { id: 'color', type: 'color', name: 'Colour', color: '#112233', hasAudio: false, volume: 1, muted: false },
     ];
-    const saved = serializeProject(projectWith(live, { programId: 'rep', previewId: 'cam', overlays: ['rep', null, null, null], overlayActive: [true, false, false, false] }));
+    const raw = serializeProject(
+      projectWith(live, { programId: 'rep', previewId: 'cam', overlays: ['rep', null, null, null], overlayActive: [true, false, false, false] }),
+    );
+    const file = JSON.parse(raw);
+    expect(file.project.inputs.map((i: { id: string }) => i.id)).toEqual(['img-saved', 'color']);
 
+    const saved = parseProjectFile(raw);
     expect(saved.inputs.map((i) => i.id)).toEqual(['img-saved', 'color']);
     expect(saved.inputs.find((i) => i.id === 'img-saved')?.assetId).toBe('asset-1');
     expect(saved.programId).toBe('img-saved');
@@ -44,11 +55,243 @@ describe('project file round trip', () => {
   });
 });
 
+describe('project file compatibility with the earlier main build', () => {
+  it('exports every field the earlier build reads', () => {
+    const seed = createSeedProject();
+    const video: InputDef = {
+      id: 'video-1',
+      type: 'video',
+      name: 'Clip',
+      hasAudio: true,
+      volume: 0.85,
+      muted: false,
+      assetId: 'asset-1',
+      loop: false,
+      playbackRate: 1.5,
+    };
+    const project = projectWith([...seed.inputs, video], {
+      programId: 'video-1',
+      previewId: 'scene-pip',
+      overlays: ['title-lower', 'title-score', null, null],
+      overlayActive: [true, true, false, false],
+      transitionType: 'wipeV',
+      settings: { ...seed.settings, width: 1920, height: 1080, fps: 50, transitionDurationMs: 900 },
+    });
+
+    const file = JSON.parse(serializeProject(project));
+    expect(file.format).toBe('lumacast');
+    expect(file.version).toBe(1);
+    const p = file.project;
+    expect(p.settings.transitionMs).toBe(900);
+    expect(p.settings.width).toBe(1920);
+    expect(p.settings.autoFollow).toBe(false);
+    expect(p.transitionType).toBe('verticalWipe');
+    expect(p.overlays).toEqual([
+      { id: 'overlay-1', inputId: 'title-lower', active: true },
+      { id: 'overlay-2', inputId: 'title-score', active: true },
+      { id: 'overlay-3', inputId: null, active: false },
+      { id: 'overlay-4', inputId: null, active: false },
+    ]);
+    expect(p.inputs.every((input: { type: string }) => EARLIER_INPUT_TYPES.includes(input.type))).toBe(true);
+
+    const sceneInput = p.inputs.find((input: { id: string }) => input.id === 'scene-pip');
+    expect(sceneInput).toMatchObject({ type: 'scene', sceneId: 'scene-pip' });
+    const scene = p.scenes.find((item: { id: string }) => item.id === 'scene-pip');
+    expect(scene.layers).toHaveLength(2);
+    expect(scene.layers[0]).toMatchObject({ inputId: 'demo-wide', preset: 'full', x: 0, y: 0, width: 1, height: 1 });
+    expect(scene.layers[1]).toMatchObject({ inputId: 'demo-guest', preset: 'pip-tr', opacity: 1 });
+    for (const layer of p.scenes.flatMap((item: { layers: { preset: string }[] }) => item.layers)) {
+      expect(EARLIER_LAYER_PRESETS).toContain(layer.preset);
+    }
+
+    const exportedVideo = p.inputs.find((input: { id: string }) => input.id === 'video-1');
+    expect(exportedVideo).toMatchObject({ loop: false, playbackRate: 1.5, assetId: 'asset-1' });
+    expect(exportedVideo.title).toBeUndefined();
+
+    const lower = p.inputs.find((input: { id: string }) => input.id === 'title-lower').title;
+    expect(lower).toMatchObject({ kind: 'lower', heading: 'Maya Chen', subheading: 'Evening Edition · 7 PM', accent: '#c8f560' });
+    const ticker = p.inputs.find((input: { id: string }) => input.id === 'title-ticker').title;
+    expect(ticker.heading).toContain('MARKETS CLOSE HIGHER');
+    const score = p.inputs.find((input: { id: string }) => input.id === 'title-score').title;
+    expect(score).toMatchObject({ kind: 'score', home: 'NORTH', away: 'SOUTH', homeScore: 2, awayScore: 1, heading: '2ND · 08:42', subheading: '' });
+  });
+
+  it('opens a project saved by the earlier main build', () => {
+    const mainFile = {
+      format: 'lumacast',
+      version: 1,
+      project: {
+        id: 'project-legacy',
+        name: 'Earlier Show',
+        inputs: [
+          { id: 'demo-virtual', name: 'Virtual Set', type: 'demo', demoKind: 'virtual', volume: 1, muted: false, solo: false, hasAudio: false, createdAt: 1 },
+          { id: 'demo-skyline', name: 'City Skyline', type: 'demo', demoKind: 'skyline', volume: 1, muted: false, solo: false, hasAudio: false, createdAt: 1 },
+          {
+            id: 'title-lower', name: 'Lower Third', type: 'title', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1,
+            title: { kind: 'lower', style: 'glass', heading: 'Earlier Anchor', subheading: 'LIVE', home: 'HOME', away: 'AWAY', homeScore: 0, awayScore: 0, accent: '#c8f560' },
+          },
+          {
+            id: 'title-score', name: 'Score', type: 'title', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1,
+            title: { kind: 'score', style: 'bold', heading: '', subheading: 'MATCH DAY', home: 'NORTH', away: 'SOUTH', homeScore: 3, awayScore: 2, accent: '#ffb340' },
+          },
+          {
+            id: 'title-ticker', name: 'Ticker', type: 'title', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1,
+            title: { kind: 'ticker', style: 'bold', heading: 'Headline from main', subheading: 'BREAKING', home: 'HOME', away: 'AWAY', homeScore: 0, awayScore: 0, accent: '#ff5d6c' },
+          },
+          {
+            id: 'title-ident', name: 'Ident', type: 'title', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1,
+            title: { kind: 'ident', style: 'glass', heading: 'MAIN SHOW', subheading: 'YOUR TAGLINE', home: 'HOME', away: 'AWAY', homeScore: 0, awayScore: 0, accent: '#c8f560' },
+          },
+          {
+            id: 'title-score-heading', name: 'Score Label Only', type: 'title', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1,
+            title: { kind: 'score', style: 'bold', heading: 'DERBY DAY', subheading: '', home: 'EAGLES', away: 'HAWKS', homeScore: 1, awayScore: 0, accent: '#ffb340' },
+          },
+          { id: 'video-1', name: 'Clip', type: 'video', volume: 0.8, muted: false, solo: false, hasAudio: true, assetId: 'asset-main', loop: false, playbackRate: 1.5, createdAt: 1, mime: 'video/webm' },
+          {
+            id: 'camera-key', name: 'Key Cam', type: 'camera', volume: 0.85, muted: false, solo: false, hasAudio: true, createdAt: 1,
+            chroma: { enabled: true, color: '#00b140', tolerance: 0.4, spill: 0.3, virtualBackground: 'sky' },
+          },
+          { id: 'color-slate', name: 'Slate', type: 'color', color: '#102030', volume: 0.8, muted: true, solo: false, hasAudio: false, createdAt: 1 },
+          { id: 'scene-talk', name: 'Talk Show', type: 'scene', sceneId: 'scene-talk', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1 },
+        ],
+        scenes: [
+          {
+            id: 'scene-talk',
+            name: 'Talk Show',
+            createdAt: 1,
+            layers: [
+              { id: 'l1', inputId: 'demo-virtual', preset: 'pip-br', x: 0.66, y: 0.64, width: 0.31, height: 0.31, opacity: 1 },
+              { id: 'l2', inputId: 'title-lower', preset: 'lower-third', x: 0.06, y: 0.68, width: 0.62, height: 0.22, opacity: 1 },
+              { id: 'l3', inputId: 'color-slate', preset: 'custom', x: 0.1, y: 0.2, width: 0.3, height: 0.4, opacity: 0.5 },
+            ],
+          },
+        ],
+        overlays: [
+          { id: 'overlay-1', inputId: 'title-lower', active: true },
+          { id: 'overlay-2', inputId: 'missing', active: true },
+          { id: 'overlay-3', inputId: null, active: false },
+          { id: 'overlay-4', inputId: null, active: false },
+        ],
+        previewId: 'demo-skyline',
+        programId: 'scene-talk',
+        settings: { width: 1920, height: 1080, fps: 25, transitionMs: 900, masterVolume: 0.7, autoFollow: true },
+      },
+    };
+
+    const project = parseProjectFile(JSON.stringify(mainFile));
+    expect(project.name).toBe('Earlier Show');
+    expect(project.settings).toMatchObject({ width: 1920, height: 1080, fps: 25, transitionDurationMs: 900, masterVolume: 0.7, autoFollow: true });
+    expect(project.programId).toBe('scene-talk');
+    expect(project.previewId).toBe('demo-skyline');
+
+    expect(project.inputs.find((i) => i.id === 'demo-virtual')?.demoKind).toBe('virtual');
+    expect(project.inputs.find((i) => i.id === 'video-1')).toMatchObject({ assetId: 'asset-main', loop: false, playbackRate: 1.5 });
+    expect(project.inputs.find((i) => i.id === 'camera-key')?.chroma).toMatchObject({ enabled: true, background: 'skyline', tolerance: 0.4, spill: 0.3 });
+
+    expect(project.inputs.find((i) => i.id === 'title-lower')?.title).toMatchObject({
+      kind: 'lower', style: 'glass', heading: 'Earlier Anchor', subheading: 'LIVE', kicker: '',
+    });
+    expect(project.inputs.find((i) => i.id === 'title-score')?.title).toMatchObject({
+      kind: 'score', home: 'NORTH', away: 'SOUTH', homeScore: 3, awayScore: 2, period: '', clock: '', subheading: 'MATCH DAY',
+    });
+    expect(project.inputs.find((i) => i.id === 'title-ticker')?.title).toMatchObject({
+      kind: 'ticker', text: 'Headline from main', kicker: 'BREAKING',
+    });
+    expect(project.inputs.find((i) => i.id === 'title-ident')?.title).toMatchObject({
+      kind: 'ident', heading: 'MAIN SHOW', kicker: 'YOUR TAGLINE',
+    });
+    const headingOnlyScore = project.inputs.find((i) => i.id === 'title-score-heading')?.title;
+    expect(headingOnlyScore).toMatchObject({ kind: 'score', subheading: 'DERBY DAY', heading: '', period: '', clock: '' });
+
+    // Round-tripping through this branch keeps the label and does not duplicate the ident tagline.
+    const exportedAgain = JSON.parse(serializeProject(project));
+    const identAgain = exportedAgain.project.inputs.find((input: { id: string }) => input.id === 'title-ident').title;
+    expect(identAgain).toMatchObject({ heading: 'MAIN SHOW', subheading: 'YOUR TAGLINE' });
+    const scoreAgain = exportedAgain.project.inputs.find((input: { id: string }) => input.id === 'title-score-heading').title;
+    expect(scoreAgain).toMatchObject({ heading: '', subheading: 'DERBY DAY' });
+    const reopened = parseProjectFile(JSON.stringify(exportedAgain));
+    expect(reopened.inputs.find((i) => i.id === 'title-ident')?.title).toMatchObject({ heading: 'MAIN SHOW', kicker: 'YOUR TAGLINE' });
+    expect(reopened.inputs.find((i) => i.id === 'title-score-heading')?.title).toMatchObject({ subheading: 'DERBY DAY' });
+
+    const scene = project.inputs.find((i) => i.id === 'scene-talk');
+    expect(scene?.type).toBe('scene');
+    expect(scene?.sceneLayers).toEqual([
+      { inputId: 'demo-virtual', preset: 'pip-bottom-right', opacity: 1 },
+      { inputId: 'title-lower', preset: 'lower-third', opacity: 1 },
+      { inputId: 'color-slate', preset: 'custom', opacity: 0.5, box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+    ]);
+    expect(project.overlays).toEqual(['title-lower', null, null, null]);
+    expect(project.overlayActive).toEqual([true, false, false, false]);
+    expect(project.transitionType).toBe('fade');
+  });
+
+  it('keeps this version’s extra fields through the interchange file', () => {
+    const seed = createSeedProject();
+    const video: InputDef = {
+      id: 'video-rich', type: 'video', name: 'Rich Clip', hasAudio: true, volume: 0.8, muted: false, assetId: 'asset-rich',
+      loop: false, playbackRate: 1.75, effects: { brightness: 110, contrast: 95, saturation: 120 },
+      chroma: { enabled: true, color: '#00b140', tolerance: 0.4, spill: 0.3, background: 'virtual' },
+    };
+    const title: InputDef = {
+      id: 'title-rich', type: 'title', name: 'Ticker', hasAudio: false, volume: 1, muted: false, overlayPreset: 'pip-left',
+      title: { kind: 'ticker', accent: '#ff5d6c', style: 'bold', kicker: 'LIVE', text: 'Round trip headline' },
+    };
+    const score: InputDef = {
+      id: 'title-rich-score', type: 'title', name: 'Score', hasAudio: false, volume: 1, muted: false,
+      title: { kind: 'score', accent: '#ffb340', style: 'glass', home: 'NORTH', away: 'SOUTH', homeScore: 4, awayScore: 3, period: '3RD', clock: '01:10', subheading: 'MATCH DAY' },
+    };
+    const scene: InputDef = {
+      id: 'scene-rich', type: 'scene', name: 'Rich Scene', hasAudio: false, volume: 1, muted: false,
+      sceneLayers: [
+        { inputId: 'video-rich', preset: 'custom', opacity: 0.8, box: { x: 0.12, y: 0.2, w: 0.4, h: 0.5 } },
+        { inputId: 'title-lower', preset: 'lower-third', opacity: 1 },
+      ],
+    };
+    const project = projectWith([...seed.inputs, video, title, score, scene], {
+      transitionType: 'slideV',
+      overlays: ['video-rich', 'title-rich', null, null],
+      overlayActive: [true, true, false, false],
+      settings: { ...seed.settings, transitionDurationMs: 1200, fps: 60 },
+    });
+
+    const reopened = parseProjectFile(serializeProject(project));
+    expect(reopened.transitionType).toBe('slideV');
+    expect(reopened.settings).toMatchObject({ transitionDurationMs: 1200, fps: 60 });
+    expect(reopened.inputs.find((i) => i.id === 'video-rich')).toMatchObject({
+      loop: false,
+      playbackRate: 1.75,
+      effects: { brightness: 110, contrast: 95, saturation: 120 },
+      chroma: { enabled: true, background: 'virtual' },
+    });
+    expect(reopened.inputs.find((i) => i.id === 'title-rich')).toMatchObject({ overlayPreset: 'pip-left' });
+    expect(reopened.inputs.find((i) => i.id === 'title-rich')?.title).toMatchObject({ kind: 'ticker', kicker: 'LIVE', text: 'Round trip headline' });
+    expect(reopened.inputs.find((i) => i.id === 'title-rich-score')?.title).toMatchObject({ period: '3RD', clock: '01:10', subheading: 'MATCH DAY', heading: '' });
+    expect(reopened.inputs.find((i) => i.id === 'scene-rich')?.sceneLayers?.[0]).toEqual({
+      inputId: 'video-rich', preset: 'custom', opacity: 0.8, box: { x: 0.12, y: 0.2, w: 0.4, h: 0.5 },
+    });
+    expect(reopened.overlays).toEqual(['video-rich', 'title-rich', null, null]);
+    expect(reopened.overlayActive).toEqual([true, true, false, false]);
+  });
+
+  it('still opens raw project files from the first build of this branch', () => {
+    const legacy = createSeedProject();
+    const reopened = parseProjectFile(JSON.stringify(legacy));
+    expect(reopened.name).toBe('Evening Edition');
+    expect(reopened.inputs.map((i) => i.id)).toEqual(legacy.inputs.map((i) => i.id));
+    expect(reopened.overlays[0]).toBe('title-lower');
+    expect(reopened.overlayActive[0]).toBe(true);
+  });
+});
+
 describe('parseProjectFile validation', () => {
   it('rejects invalid JSON and projects with no usable inputs', () => {
     expect(() => parseProjectFile('not json')).toThrow('This file is not valid JSON.');
+    expect(() => parseProjectFile('[]')).toThrow('empty or malformed');
     expect(() => parseProjectFile(JSON.stringify({ inputs: [] }))).toThrow('This project does not contain any usable inputs.');
     expect(() => parseProjectFile(JSON.stringify({ inputs: [{ type: 'unknown' }] }))).toThrow('does not contain any usable inputs');
+    expect(() => parseProjectFile(JSON.stringify({ name: 'Nope' }))).toThrow('not a LumaCast project');
+    expect(() => parseProjectFile(JSON.stringify({ format: 'lumacast', version: 9, project: {} }))).toThrow('version is not supported');
+    expect(() => parseProjectFile(JSON.stringify({ format: 'lumacast', version: 1 }))).toThrow('missing its project data');
   });
 
   it('repairs broken references and fills missing settings', () => {

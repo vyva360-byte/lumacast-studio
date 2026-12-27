@@ -66,6 +66,7 @@ export function makeDemoInput(kind: DemoKind, index = 1): InputDef {
     wide: 'Studio Wide',
     skyline: 'Skyline Live',
     guest: 'Guest Camera',
+    virtual: 'Virtual Set',
     bars: 'Test Bars',
     countdown: 'Show Countdown',
     pad: 'Control Room Pad',

@@ -27,6 +27,7 @@ import {
   TITLE_ACCENTS,
   TITLE_KIND_LABELS,
 } from '../lib/constants';
+import { presetBox } from '../lib/utils';
 import { makeDefaultTitle } from '../state/seed';
 import {
   assignInputToOverlay,
@@ -259,6 +260,9 @@ function TitleEditor({ input }: { input: InputDef }) {
               <input className="input" type="number" min={0} max={999} value={title.awayScore ?? 0} onChange={(event) => patch({ awayScore: Math.max(0, Math.min(999, Math.round(Number(event.target.value) || 0))) })} />
             </Field>
           </div>
+          <Field label="Scoreboard label">
+            <input className="input" value={title.subheading ?? ''} onChange={(event) => patch({ subheading: event.target.value.slice(0, 80) })} placeholder="MATCH DAY" />
+          </Field>
           <div className="field-pair">
             <Field label="Period">
               <input className="input" value={title.period ?? ''} onChange={(event) => patch({ period: event.target.value.toUpperCase().slice(0, 10) })} placeholder="2ND" />
@@ -386,9 +390,42 @@ function MediaEditor({ input }: { input: InputDef }) {
   };
   const canKey = input.type === 'camera' || input.type === 'screen' || input.type === 'video';
   const modified = fx.brightness !== 100 || fx.contrast !== 100 || fx.saturation !== 100;
+  const playbackRate = Math.min(2, Math.max(0.25, input.playbackRate ?? 1));
 
   return (
     <>
+      {input.type === 'video' && (
+        <PanelCard title="PLAYBACK" badge={`${playbackRate.toFixed(2)}×`}>
+          <ToggleRow
+            label="Loop video"
+            description="Restart from the beginning when the clip ends."
+            checked={input.loop !== false}
+            onChange={(loop) => updateInput(input.id, { loop })}
+          />
+          <SliderRow
+            label="Playback speed"
+            value={playbackRate}
+            min={0.25}
+            max={2}
+            step={0.05}
+            display={`${playbackRate.toFixed(2)}×`}
+            onChange={(value) => updateInput(input.id, { playbackRate: Math.round(value * 100) / 100 })}
+          />
+          <div className="seg-control" role="group" aria-label="Playback speed presets">
+            {[0.5, 1, 1.5, 2].map((speed) => (
+              <button
+                key={speed}
+                type="button"
+                className={Math.abs(playbackRate - speed) < 0.03 ? 'is-active' : ''}
+                onClick={() => updateInput(input.id, { playbackRate: speed })}
+                aria-pressed={Math.abs(playbackRate - speed) < 0.03}
+              >
+                {speed}×
+              </button>
+            ))}
+          </div>
+        </PanelCard>
+      )}
       {input.loading && <div className="callout">Loading media from the local asset store…</div>}
       {input.loadError && !input.loading && (
         <div className="callout is-warn">This media file is not available in this browser. Remove the input and add the file again.</div>
@@ -550,7 +587,15 @@ function SceneEditor({ input, project }: { input: InputDef; project: Project }) 
 
   const setLayers = (next: SceneLayer[]) => updateInput(input.id, { sceneLayers: next });
   const updateLayer = (index: number, patch: Partial<SceneLayer>) => {
-    setLayers(layers.map((layer, i) => (i === index ? { ...layer, ...patch } : layer)));
+    setLayers(
+      layers.map((layer, i) => {
+        if (i !== index) return layer;
+        const next: SceneLayer = { ...layer, ...patch };
+        if (patch.preset && patch.preset !== 'custom') delete next.box;
+        if (patch.preset === 'custom' && !next.box) next.box = { ...layer.box ?? presetBox(layer.preset) };
+        return next;
+      }),
+    );
   };
   const moveLayer = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -610,6 +655,7 @@ function SceneEditor({ input, project }: { input: InputDef; project: Project }) 
                   onChange={(event) => updateLayer(index, { preset: event.target.value as LayerPreset })}
                   aria-label={`Layer ${index + 1} layout`}
                 >
+                  {layer.preset === 'custom' && <option value="custom">{PRESET_LABELS.custom}</option>}
                   {SCENE_PRESETS.map((preset) => (
                     <option key={preset} value={preset}>
                       {PRESET_LABELS[preset]}

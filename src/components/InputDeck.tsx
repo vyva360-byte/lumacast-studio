@@ -1,5 +1,5 @@
 import { useMemo, useState, type DragEvent } from 'react';
-import { AlertTriangle, LoaderCircle, MoreHorizontal, Plus, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, LoaderCircle, MoreHorizontal, Plus, Search, Volume2, VolumeX, X } from 'lucide-react';
 import { DECK_FILTERS, filterDeckInputs } from '../lib/constants';
 import { queuePreview, reorderInput, updateInput } from '../state/actions';
 import { useStudio } from '../state/store';
@@ -140,12 +140,20 @@ export function InputDeck() {
   const openModal = useStudio((s) => s.openModal);
   const filter = useStudio((s) => s.deckFilter);
   const setFilter = useStudio((s) => s.setDeckFilter);
+  const query = useStudio((s) => s.deckQuery);
+  const setQuery = useStudio((s) => s.setDeckQuery);
 
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const activeFilter = DECK_FILTERS.find((item) => item.id === filter) ?? DECK_FILTERS[0];
-  const visible = useMemo(() => filterDeckInputs(inputs, filter), [inputs, filter]);
+  const trimmedQuery = query.trim();
+  const narrowed = filter !== 'all' || trimmedQuery.length > 0;
+  const visible = useMemo(() => filterDeckInputs(inputs, filter, query), [inputs, filter, query]);
+  const clearFilters = () => {
+    setFilter('all');
+    setQuery('');
+  };
 
   const onDragStart = (event: DragEvent<HTMLDivElement>, id: string) => {
     event.dataTransfer.effectAllowed = 'move';
@@ -175,7 +183,7 @@ export function InputDeck() {
       <header className="deck-head">
         <div className="deck-title">
           <span className="panel-eyebrow">INPUTS</span>
-          <span className="strip-count">{filter === 'all' ? inputs.length : `${visible.length}/${inputs.length}`}</span>
+          <span className="strip-count">{narrowed ? `${visible.length}/${inputs.length}` : inputs.length}</span>
           <div className="deck-filters" role="group" aria-label="Filter inputs">
             {DECK_FILTERS.map((item) => (
               <button
@@ -192,6 +200,22 @@ export function InputDeck() {
         </div>
         <div className="deck-tools">
           <span className="deck-hint">Click to queue · Double-click to edit · Drag to reorder</span>
+          <div className="deck-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Find input"
+              aria-label="Find inputs"
+              spellCheck={false}
+            />
+            {query.length > 0 && (
+              <button type="button" className="deck-search-clear" onClick={() => setQuery('')} title="Clear search" aria-label="Clear input search">
+                <X size={11} />
+              </button>
+            )}
+          </div>
           <button type="button" className="icon-btn deck-add" onClick={() => openModal('add-input')} title="Add an input" aria-label="Add an input">
             <Plus size={16} />
           </button>
@@ -201,13 +225,19 @@ export function InputDeck() {
       <div className="deck-scroll">
         {visible.length === 0 ? (
           <div className="deck-empty">
-            <p>{inputs.length === 0 ? 'Your input deck is empty.' : `No inputs match “${activeFilter.label}”.`}</p>
+            <p>
+              {inputs.length === 0
+                ? 'Your input deck is empty.'
+                : trimmedQuery
+                  ? `No inputs match “${trimmedQuery}”${filter === 'all' ? '' : ` in ${activeFilter.label}`}.`
+                  : `No inputs match “${activeFilter.label}”.`}
+            </p>
             {inputs.length === 0 ? (
               <button type="button" className="btn btn-accent btn-sm" onClick={() => openModal('add-input')}>
                 <Plus size={14} /> Add your first input
               </button>
             ) : (
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilter('all')}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}>
                 Show all inputs
               </button>
             )}

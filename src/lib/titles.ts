@@ -144,7 +144,10 @@ function drawScoreboard(ctx: CanvasRenderingContext2D, W: number, H: number, dat
   const x = W * 0.04;
   const y = H * 0.045 - (1 - p) * H * 0.03;
   const w = W * 0.44;
-  const h = W * 0.066;
+  const rowH = W * 0.066;
+  const label = (data.subheading || '').trim();
+  const labelH = label ? W * 0.027 : 0;
+  const h = rowH + labelH;
   const scoreBlock = W * 0.042;
   const home = (data.home || 'HOME').toUpperCase();
   const away = (data.away || 'AWAY').toUpperCase();
@@ -175,9 +178,9 @@ function drawScoreboard(ctx: CanvasRenderingContext2D, W: number, H: number, dat
     ctx.fill();
   }
 
-  const textY = y + h * 0.66;
-  const blockY = y + h * 0.16;
-  const blockH = h * 0.68;
+  const textY = y + rowH * 0.66;
+  const blockY = y + rowH * 0.16;
+  const blockH = rowH * 0.68;
 
   font(ctx, 760, W * 0.0185);
   const homeText = fitText(ctx, home, W * 0.09);
@@ -221,6 +224,15 @@ function drawScoreboard(ctx: CanvasRenderingContext2D, W: number, H: number, dat
     ctx.fillStyle = '#ffffff';
     ctx.fillText(data.clock || '', x + w - tagW / 2 - W * 0.008, blockY + blockH * 0.74);
     ctx.textAlign = 'left';
+  }
+
+  if (label) {
+    // Label line used by the earlier build under the score; hidden when empty.
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(x + W * 0.012, y + rowH, w - W * 0.024, Math.max(1, W * 0.001));
+    font(ctx, 650, W * 0.012, MONO);
+    ctx.fillStyle = 'rgba(235,241,244,0.74)';
+    ctx.fillText(fitText(ctx, label.slice(0, 64).toUpperCase(), w - W * 0.036), x + W * 0.026, y + rowH + labelH * 0.68);
   }
 
   ctx.restore();

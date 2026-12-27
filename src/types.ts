@@ -25,7 +25,7 @@ export type InputType =
   | 'replay'
   | 'demo';
 
-export type DemoKind = 'wide' | 'skyline' | 'guest' | 'bars' | 'countdown' | 'pad';
+export type DemoKind = 'wide' | 'skyline' | 'guest' | 'virtual' | 'bars' | 'countdown' | 'pad';
 
 export type TitleKind = 'lower' | 'score' | 'ticker' | 'ident';
 
@@ -34,9 +34,12 @@ export type LayerPreset =
   | 'pip'
   | 'pip-left'
   | 'pip-bottom-left'
+  | 'pip-bottom-right'
   | 'half-left'
   | 'half-right'
-  | 'sidebar';
+  | 'sidebar'
+  | 'lower-third'
+  | 'custom';
 
 export interface Box {
   x: number;
@@ -79,6 +82,8 @@ export interface SceneLayer {
   inputId: string;
   preset: LayerPreset;
   opacity: number;
+  /** Exact placement used when preset is `custom` (also accepts layouts imported from earlier builds). */
+  box?: Box;
 }
 
 export interface InputDef {
@@ -104,6 +109,10 @@ export interface InputDef {
   replaySpeed?: number;
   replayNonce?: number;
   kenBurns?: boolean;
+  /** Video files only. Defaults to true. */
+  loop?: boolean;
+  /** Video files only. 0.25 to 2. Defaults to 1. */
+  playbackRate?: number;
 }
 
 export interface ProjectSettings {
@@ -205,6 +214,7 @@ export interface StudioState {
   selectedId: string | null;
   rightTab: RightTab;
   deckFilter: DeckFilter;
+  deckQuery: string;
   modal: ModalName;
   contextMenu: ContextMenuState | null;
   cleanOutput: boolean;

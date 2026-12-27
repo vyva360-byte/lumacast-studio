@@ -717,7 +717,7 @@ export class StudioEngine {
         for (const layer of layers) {
           const child = project.inputs.find((i) => i.id === layer.inputId);
           if (!child) continue;
-          this.compositeInput(ctx, child, layer.preset, W, H, now, layer.opacity ?? 1, 0, opts.depth);
+          this.compositeInput(ctx, child, layer.preset, W, H, now, layer.opacity ?? 1, 0, opts.depth, layer.box);
         }
         return;
       }
@@ -744,9 +744,10 @@ export class StudioEngine {
     opacity: number,
     baseline: number,
     parentDepth: number,
+    boxOverride?: Box,
   ): void {
     if (parentDepth >= MAX_DEPTH) return;
-    const box = presetBox(preset);
+    const box = boxOverride ?? presetBox(preset);
     const full = box.x === 0 && box.y === 0 && box.w === 1 && box.h === 1;
     const transparentKey = Boolean(
       input.chroma?.enabled &&

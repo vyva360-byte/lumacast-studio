@@ -86,7 +86,7 @@ function bumpReplayIfNeeded(inputId: string | null): void {
   if (!inputId) return;
   const input = useStudio.getState().project.inputs.find((i) => i.id === inputId);
   if (input?.type === 'replay') {
-    useStudio.getState().updateInput(inputId, (i) => ({ ...i, replayNonce: (i.replayNonce ?? 0) + 1 }));
+    useStudio.getState().updateInput(inputId, (i) => ({ ...i, replayNonce: (i.replayNonce ?? 0) + 1 }), false);
   }
 }
 
@@ -306,11 +306,17 @@ export function pickFiles(kind: FileKind): void {
   chooser.click();
 }
 
-export async function handleFiles(kind: FileKind, files: File[]): Promise<void> {
+interface MediaEntry {
+  kind: FileKind;
+  file: File;
+}
+
+async function addMediaEntries(entries: MediaEntry[]): Promise<void> {
   void audioEngine.resume();
   let added = 0;
   let storageWarned = false;
-  for (const file of files) {
+  const addedIds: string[] = [];
+  for (const { kind, file } of entries) {
     const baseName = file.name.replace(/\.[^.]+$/, '').trim() || (kind === 'video' ? 'Video' : kind === 'image' ? 'Image' : 'Audio');
     const input: InputDef = {
       id: uid(kind),
@@ -322,6 +328,7 @@ export async function handleFiles(kind: FileKind, files: File[]): Promise<void> 
       volume: kind === 'video' || kind === 'audio' ? 0.85 : 1,
       muted: false,
       ...(kind === 'image' ? { kenBurns: true } : {}),
+      ...(kind === 'video' ? { loop: true, playbackRate: 1 } : {}),
     };
     useStudio.getState().addInput(input, true);
     let savedToDisk = true;
@@ -329,7 +336,7 @@ export async function handleFiles(kind: FileKind, files: File[]): Promise<void> 
       await putAsset(input.assetId!, file);
     } catch {
       savedToDisk = false;
-      useStudio.getState().updateInput(input.id, (i) => ({ ...i, assetId: undefined }));
+      useStudio.getState().updateInput(input.id, (i) => ({ ...i, assetId: undefined }), false);
       if (!storageWarned) {
         storageWarned = true;
         toast('Media added for this session only. Browser storage is full or unavailable.', 'warn');
@@ -339,15 +346,16 @@ export async function handleFiles(kind: FileKind, files: File[]): Promise<void> 
       const current = useStudio.getState().project.inputs.find((i) => i.id === input.id) ?? input;
       await attachBlobInput(current, file);
       added += 1;
+      addedIds.push(input.id);
     } catch (err) {
-      useStudio.getState().updateInput(input.id, { loadError: true });
+      useStudio.getState().updateInput(input.id, { loadError: true }, false);
       toast(`Could not open ${file.name}: ${humanError(err)}`, 'error');
       if (savedToDisk && input.assetId) void deleteAsset(input.assetId);
     }
   }
   if (added > 0) {
-    const last = useStudio.getState().project.inputs[useStudio.getState().project.inputs.length - 1];
     const store = useStudio.getState();
+    const last = store.project.inputs.find((i) => i.id === addedIds[addedIds.length - 1]);
     if (last) {
       store.setSelectedId(last.id);
       store.setPreview(last.id);
@@ -355,6 +363,37 @@ export async function handleFiles(kind: FileKind, files: File[]): Promise<void> 
     store.setRightTab('control');
     store.closeModal();
     toast(`${added} media ${added === 1 ? 'source' : 'sources'} added.`, 'success');
+  }
+}
+
+export async function handleFiles(kind: FileKind, files: File[]): Promise<void> {
+  if (files.length === 0) return;
+  await addMediaEntries(files.map((file) => ({ kind, file })));
+}
+
+/** Adds files dropped onto the studio window. Each file is routed by its MIME type. */
+export async function handleDroppedFiles(files: File[]): Promise<void> {
+  const entries: MediaEntry[] = [];
+  let skipped = 0;
+  for (const file of files) {
+    const mime = (file.type || '').toLowerCase();
+    const kind: FileKind | null = mime.startsWith('video/')
+      ? 'video'
+      : mime.startsWith('image/')
+        ? 'image'
+        : mime.startsWith('audio/')
+          ? 'audio'
+          : null;
+    if (kind) entries.push({ kind, file });
+    else skipped += 1;
+  }
+  if (entries.length === 0) {
+    toast('No supported media files found. Drop video, image, or audio files.', 'warn');
+    return;
+  }
+  await addMediaEntries(entries);
+  if (skipped > 0) {
+    toast(`${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped because the type is not supported.`, 'warn');
   }
 }
 
@@ -386,12 +425,12 @@ export function duplicateInput(id: string): void {
         const blob = await getAsset(original.assetId!);
         if (blob) {
           await attachBlobInput(clone, blob);
-          useStudio.getState().updateInput(clone.id, { loading: false, loadError: false });
+          useStudio.getState().updateInput(clone.id, { loading: false, loadError: false }, false);
         } else {
-          useStudio.getState().updateInput(clone.id, { loading: false, loadError: true });
+          useStudio.getState().updateInput(clone.id, { loading: false, loadError: true }, false);
         }
       } catch {
-        useStudio.getState().updateInput(clone.id, { loading: false, loadError: true });
+        useStudio.getState().updateInput(clone.id, { loading: false, loadError: true }, false);
       }
     })();
   }
@@ -402,7 +441,6 @@ export function removeInput(id: string): void {
   const store = useStudio.getState();
   const input = store.project.inputs.find((i) => i.id === id);
   if (!input) return;
-  const otherAssetUser = store.project.inputs.some((i) => i.id !== id && i.assetId && i.assetId === input.assetId);
   const otherReplayUser = store.project.inputs.some((i) => i.id !== id && i.replayClipId && i.replayClipId === input.replayClipId);
 
   if (input.type === 'replay' && input.replayClipId && !otherReplayUser) {
@@ -413,16 +451,97 @@ export function removeInput(id: string): void {
   }
   detachMedia(id);
   store.removeInput(id);
-  if (input.assetId && !otherAssetUser) void deleteAsset(input.assetId);
+  // The stored asset stays in IndexedDB so Undo can restore this input. Unused assets are ignored on project open.
   toast(`${input.name} removed.`, 'info');
+}
+
+function applyVideoPlayback(inputId: string): void {
+  const input = useStudio.getState().project.inputs.find((i) => i.id === inputId);
+  const video = getMediaRuntime(inputId)?.video;
+  if (!input || input.type !== 'video' || !video) return;
+  video.loop = input.loop !== false;
+  try {
+    video.playbackRate = Math.min(2, Math.max(0.25, input.playbackRate ?? 1));
+  } catch {
+    // The media element may not have metadata yet; attachBlobInput applies the value again.
+  }
 }
 
 export function updateInput(id: string, patch: Partial<InputDef> | ((input: InputDef) => InputDef)): void {
   useStudio.getState().updateInput(id, patch);
+  applyVideoPlayback(id);
 }
 
 export function reorderInput(dragId: string, overId: string): void {
   useStudio.getState().reorderInput(dragId, overId);
+}
+
+/** Reattaches media runtimes for inputs that an Undo or Redo restored or changed. */
+function reconcileRuntimeAfterHistory(before: Map<string, InputDef>): void {
+  const after = useStudio.getState().project.inputs;
+  const afterIds = new Set(after.map((input) => input.id));
+  // Inputs removed by this history step stop their media and release object URLs.
+  for (const id of before.keys()) {
+    if (!afterIds.has(id)) detachMedia(id);
+  }
+  for (const input of after) {
+    if (input.type === 'video') applyVideoPlayback(input.id);
+    const runtime = getMediaRuntime(input.id);
+    if (input.type === 'audio' && input.demoKind === 'pad') {
+      if (!runtime) attachSynthPad(input);
+      continue;
+    }
+    if (input.type === 'camera' || input.type === 'screen') {
+      // Capture streams cannot be restarted without another user gesture.
+      if (!runtime && !input.loadError) useStudio.getState().updateInput(input.id, { loadError: true }, false);
+      continue;
+    }
+    if (!input.assetId || runtime) continue;
+    useStudio.getState().updateInput(input.id, { loading: true, loadError: false }, false);
+    const assetId = input.assetId;
+    void getAsset(assetId)
+      .then(async (blob) => {
+        const current = useStudio.getState().project.inputs.find((item) => item.id === input.id);
+        if (!current || current.assetId !== assetId) return;
+        if (!blob) {
+          useStudio.getState().updateInput(input.id, { loading: false, loadError: true }, false);
+          return;
+        }
+        try {
+          await attachBlobInput(current, blob);
+          const still = useStudio.getState().project.inputs.find((item) => item.id === input.id);
+          if (still && still.assetId === assetId) {
+            useStudio.getState().updateInput(input.id, { loading: false, loadError: false }, false);
+          }
+        } catch {
+          useStudio.getState().updateInput(input.id, { loading: false, loadError: true }, false);
+        }
+      })
+      .catch(() => {
+        useStudio.getState().updateInput(input.id, { loading: false, loadError: true }, false);
+      });
+  }
+  // A replay clip is disposed when its input is removed, so a restored replay input has no frames to play.
+  const clips = useStudio.getState().replay.clips;
+  for (const input of after) {
+    if (input.type === 'replay' && input.replayClipId && !clips.some((clip) => clip.id === input.replayClipId) && !input.loadError) {
+      useStudio.getState().updateInput(input.id, { loadError: true }, false);
+    }
+  }
+}
+
+export function undoEdit(): void {
+  if (useStudio.getState().past.length === 0) return;
+  const before = new Map(useStudio.getState().project.inputs.map((input) => [input.id, input]));
+  useStudio.getState().undo();
+  reconcileRuntimeAfterHistory(before);
+}
+
+export function redoEdit(): void {
+  if (useStudio.getState().future.length === 0) return;
+  const before = new Map(useStudio.getState().project.inputs.map((input) => [input.id, input]));
+  useStudio.getState().redo();
+  reconcileRuntimeAfterHistory(before);
 }
 
 // ------------------------------------------------------------------ overlays
@@ -462,8 +581,8 @@ export function clearOverlayChannel(channel: number): void {
 // ------------------------------------------------------------------- project
 
 export function saveProjectFile(): void {
-  const project = serializeProject(useStudio.getState().project);
-  const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+  const project = useStudio.getState().project;
+  const blob = new Blob([serializeProject(project)], { type: 'application/json' });
   downloadBlob(blob, `${safeFileName(project.name)}.lumacast.json`);
   toast('Project saved. Browser media stays in this browser’s local asset store.', 'success');
 }
@@ -515,6 +634,7 @@ export async function loadProjectFile(file: File): Promise<void> {
     selectedId: hydratedProject.inputs[0]?.id ?? null,
     rightTab: 'audio',
     deckFilter: 'all',
+    deckQuery: '',
     modal: null,
     contextMenu: null,
     cleanOutput: false,
@@ -524,6 +644,7 @@ export async function loadProjectFile(file: File): Promise<void> {
     replay: { armed: false, markIn: null, markOut: null, clips: [] },
     toasts: s.toasts,
   }));
+  useStudio.getState().resetHistory();
 
   for (const input of hydratedProject.inputs) {
     if (input.type === 'audio' && input.demoKind === 'pad') {
@@ -535,12 +656,12 @@ export async function loadProjectFile(file: File): Promise<void> {
       const blob = await getAsset(input.assetId);
       if (blob) {
         await attachBlobInput(input, blob);
-        useStudio.getState().updateInput(input.id, { loading: false, loadError: false });
+        useStudio.getState().updateInput(input.id, { loading: false, loadError: false }, false);
       } else {
-        useStudio.getState().updateInput(input.id, { loading: false, loadError: true });
+        useStudio.getState().updateInput(input.id, { loading: false, loadError: true }, false);
       }
     } catch {
-      useStudio.getState().updateInput(input.id, { loading: false, loadError: true });
+      useStudio.getState().updateInput(input.id, { loading: false, loadError: true }, false);
     }
   }
 
@@ -738,7 +859,7 @@ export async function addRecordingAsInput(clip: RecordingClip): Promise<void> {
     try {
       await putAsset(input.assetId, clip.blob);
     } catch {
-      useStudio.getState().updateInput(input.id, { assetId: undefined });
+      useStudio.getState().updateInput(input.id, { assetId: undefined }, false);
     }
   }
   try {
@@ -746,7 +867,7 @@ export async function addRecordingAsInput(clip: RecordingClip): Promise<void> {
     await attachBlobInput(current, clip.blob);
     toast('Recording added as a video input.', 'success');
   } catch (err) {
-    useStudio.getState().updateInput(input.id, { loadError: true });
+          useStudio.getState().updateInput(input.id, { loadError: true }, false);
     toast(`Could not load the recording: ${humanError(err)}`, 'error');
   }
 }
@@ -844,7 +965,7 @@ export function queueReplayEvent(clipId: string): void {
     toast('That replay clip is no longer available.', 'warn');
     return;
   }
-  store.updateInput(input.id, (i) => ({ ...i, replayNonce: (i.replayNonce ?? 0) + 1 }));
+  store.updateInput(input.id, (i) => ({ ...i, replayNonce: (i.replayNonce ?? 0) + 1 }), false);
   store.setPreview(input.id);
   store.setSelectedId(input.id);
   toast(`${input.name} queued in Preview.`, 'info');

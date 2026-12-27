@@ -1,5 +1,5 @@
-import { CircleHelp, FolderOpen, Keyboard, Monitor, Save, Settings2, Zap } from 'lucide-react';
-import { pickProjectFile, saveProjectFile } from '../state/actions';
+import { CircleHelp, FolderOpen, Keyboard, Monitor, Redo2, Save, Settings2, Undo2, Zap } from 'lucide-react';
+import { pickProjectFile, redoEdit, saveProjectFile, undoEdit } from '../state/actions';
 import { useStudio } from '../state/store';
 import { BrandLockup } from './Brand';
 
@@ -8,6 +8,8 @@ export function Header() {
   const settings = useStudio((s) => s.project.settings);
   const setProjectName = useStudio((s) => s.setProjectName);
   const openModal = useStudio((s) => s.openModal);
+  const canUndo = useStudio((s) => s.past.length > 0);
+  const canRedo = useStudio((s) => s.future.length > 0);
 
   return (
     <header className="app-header">
@@ -50,6 +52,27 @@ export function Header() {
         <button type="button" className="header-btn" onClick={saveProjectFile} title="Save this project as a .lumacast.json file">
           <Save size={16} />
           <span>Save</span>
+        </button>
+        <span className="header-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="header-btn icon-only"
+          onClick={undoEdit}
+          disabled={!canUndo}
+          title="Undo (Ctrl+Z)"
+          aria-label="Undo last edit"
+        >
+          <Undo2 size={16} />
+        </button>
+        <button
+          type="button"
+          className="header-btn icon-only"
+          onClick={redoEdit}
+          disabled={!canRedo}
+          title="Redo (Ctrl+Shift+Z)"
+          aria-label="Redo last undone edit"
+        >
+          <Redo2 size={16} />
         </button>
         <span className="header-sep" aria-hidden="true" />
         <button type="button" className="header-btn icon-only" onClick={() => openModal('shortcuts')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
