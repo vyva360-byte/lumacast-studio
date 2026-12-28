@@ -141,6 +141,23 @@ async function meterLevels(locator) {
   );
 }
 
+/** Samples a meter over a short window so the slow pad modulation does not decide one reading. */
+async function meterWindow(locator, durationMs = 900) {
+  const samples = [];
+  const end = Date.now() + durationMs;
+  while (Date.now() < end) {
+    const levels = await meterLevels(locator);
+    samples.push(levels.length ? Math.max(...levels) : 0);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  const avg = samples.reduce((sum, value) => sum + value, 0) / samples.length;
+  return { avg, min: Math.min(...samples), max: Math.max(...samples) };
+}
+
+function windowText(stats) {
+  return `avg ${stats.avg.toFixed(3)}, min ${stats.min.toFixed(3)}, max ${stats.max.toFixed(3)}`;
+}
+
 async function canvasPixels(page, selector, points) {
   return page.evaluate(
     ({ selector, points }) => {
@@ -508,6 +525,8 @@ async function main() {
     const headphoneMeter = headphoneCard.locator('.stereo-meter');
     const masterStart = await meterLevels(masterMeter);
     assert(masterStart.some((level) => level > 0.015), `Master meter should move with the pad unmuted (levels ${masterStart.join(', ')})`);
+    const headphoneOnMaster = await meterLevels(headphoneMeter);
+    assert(headphoneOnMaster.some((level) => level > 0.015), `Headphone cue on Master should move with Master (levels ${headphoneOnMaster.join(', ')})`);
 
     const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
     await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
@@ -524,6 +543,8 @@ async function main() {
     assert(masterAfter.every((level) => level < 0.05), `Master meter should fall after the Master send turns off (levels ${masterAfter.join(', ')})`);
     const headAfterMasterOff = await meterLevels(headphoneMeter);
     assert(headAfterMasterOff.every((level) => level < 0.05), `Headphone cue on Master should fall with Master (levels ${headAfterMasterOff.join(', ')})`);
+    const busAOff = await meterLevels(busAMeter);
+    assert(busAOff.every((level) => level < 0.05), `Bus A meter should stay quiet while its send is off (levels ${busAOff.join(', ')})`);
 
     await busASend.click();
     await page.waitForTimeout(800);
@@ -1097,6 +1118,426 @@ async function main() {
       `Gate reopen should raise the meter well above the closed level (closed ${gateClosed.join(', ')}, open ${gateReopened.join(', ')})`,
     );
     await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+  });
+
+  await step('compressor reduces a loud pad and channel fader, mute, gate release and Follow Program change live levels', async () => {
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    const padMeter = channel.locator('.stereo-meter');
+    const masterMeter = page.locator('.master-card .stereo-meter');
+    const busAMeter = page.locator('.mixer-bus-card[data-bus="a"] .stereo-meter');
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    const compressor = channel.getByRole('switch', { name: 'Control Room Pad compressor' });
+    const gate = channel.getByRole('switch', { name: 'Control Room Pad gate' });
+    const gateThreshold = channel.getByLabel('Control Room Pad gate threshold');
+    const gateRelease = channel.getByLabel('Control Room Pad gate release');
+    assert((await gate.getAttribute('aria-checked')) === 'true', 'Pad gate should be on after the gate check');
+    assert((await compressor.getAttribute('aria-checked')) === 'false', 'Pad compressor should be off before the compressor check');
+
+    // Gate release: a 1000 ms release keeps the pad audible longer after the gate closes than a 20 ms release.
+    await setRange(gateThreshold, -70);
+    await setRange(gateRelease, 1000);
+    assert((await channel.innerText()).includes('1000 ms'), 'Gate release readout should show 1000 ms');
+    await page.waitForTimeout(900);
+    await setRange(gateThreshold, 0);
+    await page.waitForTimeout(350);
+    const slowRelease = await meterWindow(padMeter, 400);
+    assert(slowRelease.avg > 0.12, `Gate with a 1000 ms release should close slowly (${windowText(slowRelease)})`);
+    await setRange(gateThreshold, -70);
+    await page.waitForTimeout(900);
+    await setRange(gateRelease, 20);
+    assert((await channel.innerText()).includes('20 ms'), 'Gate release readout should show 20 ms');
+    await page.waitForTimeout(150);
+    await setRange(gateThreshold, 0);
+    await page.waitForTimeout(350);
+    const fastRelease = await meterWindow(padMeter, 400);
+    assert(fastRelease.avg < 0.3, `Gate with a 20 ms release should close quickly (${windowText(fastRelease)})`);
+    assert(
+      slowRelease.avg > fastRelease.avg * 1.5,
+      `Gate release time should change the closing level (slow ${windowText(slowRelease)}, fast ${windowText(fastRelease)})`,
+    );
+    await setRange(gateRelease, 300);
+    await setRange(gateThreshold, -70);
+    await gate.click();
+    assert((await gate.getAttribute('aria-checked')) === 'false', 'Gate should turn off before the compressor check');
+    await page.waitForTimeout(700);
+
+    // Compressor: a loud pad (+6 dB trim, 100% fader) stays level at 0 dB or 1:1, drops at -60 dB and 20:1, and recovers on bypass.
+    const padVolume = channel.getByLabel('Control Room Pad volume', { exact: true });
+    const compThreshold = channel.getByLabel('Control Room Pad compressor threshold');
+    const compRatio = channel.getByLabel('Control Room Pad compressor ratio');
+    await setRange(padVolume, 1);
+    await setRange(compThreshold, 0);
+    await setRange(compRatio, 20);
+    assert((await channel.innerText()).includes('20.0 : 1'), 'Compressor ratio readout should show 20.0 : 1');
+    await page.waitForTimeout(900);
+    const loud = await meterWindow(padMeter, 900);
+    assert(loud.avg > 0.8, `Pad at 100% fader and +6 dB trim should meter loud (${windowText(loud)})`);
+
+    await compressor.click();
+    assert((await compressor.getAttribute('aria-checked')) === 'true', 'Compressor switch should turn on');
+    assert(
+      (await compThreshold.inputValue()) === '0' && (await compRatio.inputValue()) === '20',
+      'Compressor controls should hold 0 dB and 20',
+    );
+    await page.waitForTimeout(900);
+    const thresholdZero = await meterWindow(padMeter, 900);
+    assert(thresholdZero.avg > 0.8, `A 0 dB threshold should not lower the loud pad (${windowText(thresholdZero)})`);
+
+    await setRange(compThreshold, -60);
+    assert((await channel.innerText()).includes('-60 dB'), 'Compressor threshold readout should show -60 dB');
+    await page.waitForTimeout(1800);
+    const compressed = await meterWindow(padMeter, 1000);
+    assert(
+      compressed.avg < thresholdZero.avg * 0.75,
+      `20:1 compression at -60 dB should lower the loud pad (0 dB ${windowText(thresholdZero)}, -60 dB ${windowText(compressed)})`,
+    );
+    assert(compressed.max < thresholdZero.avg * 0.8, `Compressed pad peaks should stay below the uncompressed level (${windowText(compressed)})`);
+    assert(compressed.avg > 0.05, `Compressed pad should still pass audio above the meter floor (${windowText(compressed)})`);
+
+    await setRange(compRatio, 1);
+    assert((await channel.innerText()).includes('1.0 : 1'), 'Compressor ratio readout should show 1.0 : 1');
+    await page.waitForTimeout(1000);
+    const ratioOne = await meterWindow(padMeter, 900);
+    assert(ratioOne.avg > 0.8, `A 1:1 compressor ratio should not lower the loud pad at -60 dB (${windowText(ratioOne)})`);
+
+    await compressor.click();
+    assert((await compressor.getAttribute('aria-checked')) === 'false', 'Compressor switch should turn off');
+    await page.waitForTimeout(900);
+    const released = await meterWindow(padMeter, 900);
+    assert(
+      released.avg > compressed.avg * 1.5,
+      `Bypassing the compressor should raise the loud pad (compressed ${windowText(compressed)}, released ${windowText(released)})`,
+    );
+    assert(released.max > 0.85, `Bypassed loud pad should meter near full scale (${windowText(released)})`);
+    await setRange(compThreshold, -30);
+    await setRange(compRatio, 6);
+
+    // Channel fader: 10% is much quieter than 100%, then 40% raises the pad again.
+    await setRange(padVolume, 0.1);
+    await page.waitForTimeout(1000);
+    const faderQuiet = await meterWindow(padMeter, 900);
+    assert(
+      faderQuiet.avg < released.avg * 0.6,
+      `Pad fader at 10% should lower the pad meter (100% ${windowText(released)}, 10% ${windowText(faderQuiet)})`,
+    );
+    await setRange(padVolume, 0.4);
+    await page.waitForTimeout(900);
+    const faderMid = await meterWindow(padMeter, 900);
+    assert(faderMid.avg > 0.3, `Pad fader at 40% should pass audio (${windowText(faderMid)})`);
+    assert(
+      faderMid.avg > faderQuiet.avg * 1.5,
+      `Pad fader at 40% should raise the pad meter (10% ${windowText(faderQuiet)}, 40% ${windowText(faderMid)})`,
+    );
+
+    // Mute closes the channel and its Master send; unmute reopens both.
+    await channel.getByRole('button', { name: 'Mute Control Room Pad' }).click();
+    await page.waitForTimeout(2600);
+    const muted = await meterLevels(padMeter);
+    assert(muted.every((level) => level < 0.04), `Muting the pad should close its meter (levels ${muted.join(', ')})`);
+    const masterMuted = await meterLevels(masterMeter);
+    assert(masterMuted.every((level) => level < 0.05), `Muting the pad should close the Master meter (levels ${masterMuted.join(', ')})`);
+    await channel.getByRole('button', { name: 'Unmute Control Room Pad' }).click();
+    await page.waitForTimeout(900);
+    const unmuted = await meterWindow(padMeter, 800);
+    assert(unmuted.avg > 0.3, `Unmuting the pad should reopen its meter (${windowText(unmuted)})`);
+
+    // Follow Program closes the off-air pad on every bus until it is turned off.
+    const follow = page.getByRole('switch', { name: 'Follow Program audio' });
+    assert((await follow.getAttribute('aria-checked')) === 'false', 'Follow Program should start off');
+    await follow.click();
+    assert((await follow.getAttribute('aria-checked')) === 'true', 'Follow Program should turn on');
+    await page.waitForTimeout(2200);
+    const padOffAir = await meterLevels(padMeter);
+    const busAOffAir = await meterLevels(busAMeter);
+    const masterOffAir = await meterLevels(masterMeter);
+    assert(padOffAir.every((level) => level < 0.04), `Follow Program should close the off-air pad meter (levels ${padOffAir.join(', ')})`);
+    assert(busAOffAir.every((level) => level < 0.05), `Follow Program should close the off-air Bus A meter (levels ${busAOffAir.join(', ')})`);
+    assert(masterOffAir.every((level) => level < 0.05), `Follow Program should close the off-air Master meter (levels ${masterOffAir.join(', ')})`);
+    await follow.click();
+    assert((await follow.getAttribute('aria-checked')) === 'false', 'Follow Program should turn off');
+    await page.waitForTimeout(900);
+    const followBack = await meterWindow(padMeter, 800);
+    assert(followBack.avg > 0.3, `Turning Follow Program off should reopen the pad meter (${windowText(followBack)})`);
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+  });
+
+  await step('Master, bus and headphone volumes and the headphone cue on Bus B change live levels', async () => {
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    const padMeter = channel.locator('.stereo-meter');
+    const masterMeter = page.locator('.master-card .stereo-meter');
+    const busAMeter = page.locator('.mixer-bus-card[data-bus="a"] .stereo-meter');
+    const busBMeter = page.locator('.mixer-bus-card[data-bus="b"] .stereo-meter');
+    const headphoneCard = page.locator('.mixer-headphone-card');
+    const headphoneMeter = headphoneCard.locator('.stereo-meter');
+    const masterVolume = page.getByLabel('Master volume', { exact: true });
+    const busAVolume = page.getByLabel('Bus A volume', { exact: true });
+    const busBVolume = page.getByLabel('Bus B volume', { exact: true });
+    const headphoneVolume = page.getByLabel('Headphone volume', { exact: true });
+    const cueA = headphoneCard.getByRole('button', { name: 'Bus A', exact: true });
+    const cueB = headphoneCard.getByRole('button', { name: 'Bus B', exact: true });
+    assert((await cueA.getAttribute('aria-pressed')) === 'true', 'Headphone cue should start on Bus A');
+    assert(
+      (await masterVolume.inputValue()) === '0.82' &&
+        (await busAVolume.inputValue()) === '0.6' &&
+        (await busBVolume.inputValue()) === '0.82' &&
+        (await headphoneVolume.inputValue()) === '0.7',
+      'Mixer volume sliders should keep the values set earlier',
+    );
+
+    // Master volume changes Record and Stream output only, not the channel meter.
+    const masterHigh = await meterWindow(masterMeter, 900);
+    assert(masterHigh.avg > 0.3, `Master meter should move on the pad (${windowText(masterHigh)})`);
+    await setRange(masterVolume, 0.2);
+    assert((await masterVolume.inputValue()) === '0.2', 'Master volume should be 20%');
+    await page.waitForTimeout(900);
+    const masterLow = await meterWindow(masterMeter, 900);
+    assert(
+      masterLow.avg < masterHigh.avg * 0.6,
+      `Master volume at 20% should lower the Master meter (82% ${windowText(masterHigh)}, 20% ${windowText(masterLow)})`,
+    );
+    const padWithMasterLow = await meterWindow(padMeter, 400);
+    assert(padWithMasterLow.avg > 0.2, `Master volume should not change the channel meter (${windowText(padWithMasterLow)})`);
+    await setRange(masterVolume, 0.82);
+    await page.waitForTimeout(900);
+    const masterBack = await meterWindow(masterMeter, 900);
+    assert(
+      masterBack.avg > masterLow.avg * 1.6,
+      `Restoring Master volume should raise the Master meter (20% ${windowText(masterLow)}, 82% ${windowText(masterBack)})`,
+    );
+
+    // Bus A volume drives the Bus A meter and the headphone cue while the cue listens to Bus A.
+    const busAHigh = await meterWindow(busAMeter, 900);
+    const headphoneOnA = await meterWindow(headphoneMeter, 900);
+    assert(busAHigh.avg > 0.25, `Bus A meter should move on the pad (${windowText(busAHigh)})`);
+    assert(headphoneOnA.avg > 0.2, `Headphone cue on Bus A should move (${windowText(headphoneOnA)})`);
+    await setRange(busAVolume, 0.1);
+    assert((await busAVolume.inputValue()) === '0.1', 'Bus A volume should be 10%');
+    await page.waitForTimeout(900);
+    const busALow = await meterWindow(busAMeter, 900);
+    const headphoneOnALow = await meterWindow(headphoneMeter, 900);
+    assert(
+      busALow.avg < busAHigh.avg * 0.6,
+      `Bus A volume at 10% should lower the Bus A meter (60% ${windowText(busAHigh)}, 10% ${windowText(busALow)})`,
+    );
+    assert(
+      headphoneOnALow.avg < headphoneOnA.avg * 0.65,
+      `Headphone cue on Bus A should follow the Bus A volume (60% ${windowText(headphoneOnA)}, 10% ${windowText(headphoneOnALow)})`,
+    );
+    const masterWithBusALow = await meterWindow(masterMeter, 400);
+    assert(masterWithBusALow.avg > 0.2, `Bus A volume should not change the Master meter (${windowText(masterWithBusALow)})`);
+    await setRange(busAVolume, 0.6);
+    await page.waitForTimeout(900);
+    const busABack = await meterWindow(busAMeter, 800);
+    const headphoneBackOnA = await meterWindow(headphoneMeter, 800);
+    assert(
+      busABack.avg > busALow.avg * 1.6,
+      `Restoring Bus A volume should raise the Bus A meter (10% ${windowText(busALow)}, 60% ${windowText(busABack)})`,
+    );
+    assert(
+      headphoneBackOnA.avg > headphoneOnALow.avg * 1.6,
+      `Restoring Bus A volume should raise the headphone cue on Bus A (10% ${windowText(headphoneOnALow)}, 60% ${windowText(headphoneBackOnA)})`,
+    );
+
+    // Headphone volume changes only the local cue, not Bus A.
+    await setRange(headphoneVolume, 0.1);
+    assert((await headphoneVolume.inputValue()) === '0.1', 'Headphone volume should be 10%');
+    await page.waitForTimeout(900);
+    const headphoneQuiet = await meterWindow(headphoneMeter, 800);
+    assert(
+      headphoneQuiet.avg < headphoneBackOnA.avg * 0.6,
+      `Headphone volume at 10% should lower the headphone meter (70% ${windowText(headphoneBackOnA)}, 10% ${windowText(headphoneQuiet)})`,
+    );
+    const busAWithHeadphoneQuiet = await meterWindow(busAMeter, 400);
+    assert(busAWithHeadphoneQuiet.avg > 0.2, `Headphone volume should not change the Bus A meter (${windowText(busAWithHeadphoneQuiet)})`);
+    await setRange(headphoneVolume, 0.7);
+    await page.waitForTimeout(900);
+    const headphoneBack = await meterWindow(headphoneMeter, 800);
+    assert(
+      headphoneBack.avg > headphoneQuiet.avg * 1.6,
+      `Restoring Headphone volume should raise the headphone meter (10% ${windowText(headphoneQuiet)}, 70% ${windowText(headphoneBack)})`,
+    );
+
+    // Bus B send and headphone cue on Bus B: muting Bus B volume silences the cue while Master and Bus A stay live.
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    const busBSend = channel.getByRole('button', { name: 'Send Control Room Pad to Bus B' });
+    assert((await busBSend.getAttribute('aria-pressed')) === 'false', 'Bus B send should start off');
+    await busBSend.click();
+    assert((await busBSend.getAttribute('aria-pressed')) === 'true', 'Bus B send should turn on');
+    await page.waitForTimeout(900);
+    const busBOn = await meterWindow(busBMeter, 800);
+    assert(busBOn.avg > 0.25, `Bus B meter should move after its send opens (${windowText(busBOn)})`);
+
+    await cueB.click();
+    assert(
+      (await cueB.getAttribute('aria-pressed')) === 'true' && (await cueA.getAttribute('aria-pressed')) === 'false',
+      'Headphone cue should switch to Bus B',
+    );
+    await page.waitForTimeout(900);
+    const headphoneOnB = await meterWindow(headphoneMeter, 800);
+    assert(headphoneOnB.avg > 0.2, `Headphone cue on Bus B should move (${windowText(headphoneOnB)})`);
+
+    await setRange(busBVolume, 0);
+    assert((await busBVolume.inputValue()) === '0', 'Bus B volume should be 0%');
+    await page.waitForTimeout(2000);
+    const busBSilent = await meterWindow(busBMeter, 800);
+    const headphoneOnBSilent = await meterWindow(headphoneMeter, 800);
+    assert(busBSilent.avg < 0.05, `Bus B at 0% should close the Bus B meter (${windowText(busBSilent)})`);
+    assert(
+      headphoneOnBSilent.avg < 0.05,
+      `Headphone cue on Bus B should fall when Bus B volume is 0% (${windowText(headphoneOnBSilent)})`,
+    );
+    const busAWhileBQuiet = await meterWindow(busAMeter, 400);
+    const masterWhileBQuiet = await meterWindow(masterMeter, 400);
+    assert(busAWhileBQuiet.avg > 0.15, `Bus A should stay live while the headphone cue on Bus B is quiet (${windowText(busAWhileBQuiet)})`);
+    assert(
+      masterWhileBQuiet.avg > 0.15,
+      `Master should stay live while the headphone cue on Bus B is quiet (${windowText(masterWhileBQuiet)})`,
+    );
+
+    await setRange(busBVolume, 0.82);
+    await page.waitForTimeout(1000);
+    const busBBack = await meterWindow(busBMeter, 800);
+    const headphoneBackOnB = await meterWindow(headphoneMeter, 800);
+    assert(busBBack.avg > 0.25, `Restoring Bus B volume should raise the Bus B meter (${windowText(busBBack)})`);
+    assert(
+      headphoneBackOnB.avg > headphoneOnBSilent.avg * 4,
+      `Restoring Bus B volume should raise the headphone cue on Bus B (${windowText(headphoneBackOnB)})`,
+    );
+
+    await cueA.click();
+    assert((await cueA.getAttribute('aria-pressed')) === 'true', 'Headphone cue should switch back to Bus A');
+    await page.waitForTimeout(900);
+    const headphoneBackOnAAgain = await meterWindow(headphoneMeter, 800);
+    assert(headphoneBackOnAAgain.avg > 0.2, `Headphone cue on Bus A should move again (${windowText(headphoneBackOnAAgain)})`);
+    await busBSend.click();
+    assert((await busBSend.getAttribute('aria-pressed')) === 'false', 'Bus B send should turn off');
+    await page.waitForTimeout(2000);
+    const busBOff = await meterLevels(busBMeter);
+    assert(busBOff.every((level) => level < 0.05), `Bus B meter should fall after its send closes (levels ${busBOff.join(', ')})`);
+    const headphoneAfterB = await meterWindow(headphoneMeter, 400);
+    assert(headphoneAfterB.avg > 0.2, `Headphone cue on Bus A should stay live after Bus B closes (${windowText(headphoneAfterB)})`);
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+  });
+
+  await step('three-tone audio probe proves EQ bands, Solo and Reset channel change live levels', async () => {
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    const padMeter = channel.locator('.stereo-meter');
+    // A generated WAV with 70 Hz, 1 kHz and 11 kHz tones gives each EQ band its own steady signal.
+    const probeWav = (() => {
+      const sampleRate = 44100;
+      const frames = sampleRate;
+      const buffer = Buffer.alloc(44 + frames * 2);
+      buffer.write('RIFF', 0);
+      buffer.writeUInt32LE(36 + frames * 2, 4);
+      buffer.write('WAVE', 8);
+      buffer.write('fmt ', 12);
+      buffer.writeUInt32LE(16, 16);
+      buffer.writeUInt16LE(1, 20);
+      buffer.writeUInt16LE(1, 22);
+      buffer.writeUInt32LE(sampleRate, 24);
+      buffer.writeUInt32LE(sampleRate * 2, 28);
+      buffer.writeUInt16LE(2, 32);
+      buffer.writeUInt16LE(16, 34);
+      buffer.write('data', 36);
+      buffer.writeUInt32LE(frames * 2, 40);
+      for (let i = 0; i < frames; i += 1) {
+        const t = i / sampleRate;
+        const sample = 0.06 * (Math.sin(2 * Math.PI * 70 * t) + Math.sin(2 * Math.PI * 1000 * t) + Math.sin(2 * Math.PI * 11000 * t));
+        buffer.writeInt16LE(Math.round(sample * 32767), 44 + i * 2);
+      }
+      return buffer;
+    })();
+    const tilesBefore = (await tileNames(page)).length;
+    await page.evaluate(
+      ({ bytes }) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(bytes)], 'EQ Probe.wav', { type: 'audio/wav' }));
+        const target = document.querySelector('.app-shell');
+        for (const type of ['dragenter', 'dragover']) {
+          target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+        }
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      },
+      { bytes: Array.from(probeWav) },
+    );
+    await waitForTileReady(page, 'EQ Probe');
+    assert((await tileNames(page)).length === tilesBefore + 1, 'Dropping the probe audio file should add one input');
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const probe = page.locator('.mix-channel', { hasText: 'EQ Probe' });
+    await probe.waitFor({ state: 'visible' });
+    const probeMeter = probe.locator('.stereo-meter');
+    const probeVolume = probe.getByLabel('EQ Probe volume', { exact: true });
+    await setRange(probeVolume, 0.4);
+    assert((await probeVolume.inputValue()) === '0.4', 'Probe volume should be 40%');
+    await page.waitForTimeout(900);
+    const probeBase = await meterWindow(probeMeter, 900);
+    assert(probeBase.avg > 0.15 && probeBase.avg < 0.45, `Probe should meter at a mid level (${windowText(probeBase)})`);
+
+    await probe.getByRole('button', { name: 'Channel processing for EQ Probe' }).click();
+    for (const band of ['low', 'mid', 'high']) {
+      const slider = probe.getByLabel(`EQ Probe EQ ${band}`);
+      await setRange(slider, 15);
+      await page.waitForTimeout(600);
+      const boosted = await meterWindow(probeMeter, 700);
+      assert(
+        boosted.avg > probeBase.avg * 1.45,
+        `EQ ${band} at +15 dB should raise the probe meter (base ${windowText(probeBase)}, boosted ${windowText(boosted)})`,
+      );
+      await setRange(slider, -15);
+      await page.waitForTimeout(600);
+      const cut = await meterWindow(probeMeter, 700);
+      assert(
+        cut.avg < probeBase.avg * 0.96,
+        `EQ ${band} at -15 dB should lower the probe meter (base ${windowText(probeBase)}, cut ${windowText(cut)})`,
+      );
+      assert(cut.avg < boosted.avg * 0.65, `EQ ${band} should swing between boost and cut (boosted ${windowText(boosted)}, cut ${windowText(cut)})`);
+      await setRange(slider, 0);
+      assert((await slider.inputValue()) === '0', `EQ ${band} should return to 0 dB`);
+      await page.waitForTimeout(400);
+    }
+
+    // Solo on the pad closes the other audio channel on every bus; stopping Solo reopens it.
+    const beforeSolo = await meterWindow(probeMeter, 700);
+    assert(beforeSolo.avg > 0.15, `Probe should be live before Solo (${windowText(beforeSolo)})`);
+    const soloPad = channel.getByRole('button', { name: 'Solo Control Room Pad' });
+    await soloPad.click();
+    assert((await soloPad.getAttribute('aria-pressed')) === 'true', 'Solo should turn on for the pad');
+    await page.waitForTimeout(1600);
+    const probeSoloed = await meterWindow(probeMeter, 700);
+    assert(probeSoloed.avg < 0.05, `Solo on the pad should close the other audio channel (${windowText(probeSoloed)})`);
+    const padSoloed = await meterWindow(padMeter, 700);
+    assert(padSoloed.avg > 0.2, `Solo on the pad should keep the pad live (${windowText(padSoloed)})`);
+    await soloPad.click();
+    assert((await soloPad.getAttribute('aria-pressed')) === 'false', 'Solo should turn off for the pad');
+    await page.waitForTimeout(1000);
+    const afterSolo = await meterWindow(probeMeter, 700);
+    assert(afterSolo.avg > 0.15, `Stopping Solo should reopen the other audio channel (${windowText(afterSolo)})`);
+
+    // Reset channel returns a boosted EQ, +12 dB gain trim and Bus B send to their defaults.
+    const probeLow = probe.getByLabel('EQ Probe EQ low');
+    const probeGain = probe.getByLabel('EQ Probe gain trim');
+    const probeBusB = probe.getByRole('button', { name: 'Send EQ Probe to Bus B' });
+    await setRange(probeLow, 15);
+    await setRange(probeGain, 12);
+    await probeBusB.click();
+    assert((await probeBusB.getAttribute('aria-pressed')) === 'true', 'Probe Bus B send should turn on before Reset');
+    await page.waitForTimeout(700);
+    const boostedLow = await meterWindow(probeMeter, 700);
+    await probe.getByRole('button', { name: 'Reset channel', exact: true }).click();
+    assert((await probeLow.inputValue()) === '0', 'Reset channel should zero the EQ sliders');
+    assert((await probeGain.inputValue()) === '0', 'Reset channel should zero the gain trim');
+    assert((await probeBusB.getAttribute('aria-pressed')) === 'false', 'Reset channel should turn off the Bus B send');
+    assert(
+      (await probe.getByRole('button', { name: 'Send EQ Probe to Master' }).getAttribute('aria-pressed')) === 'true',
+      'Reset channel should keep the Master send on',
+    );
+    await page.waitForTimeout(800);
+    const afterReset = await meterWindow(probeMeter, 700);
+    assert(
+      afterReset.avg < boostedLow.avg * 0.6,
+      `Reset channel should lower the boosted probe (boosted ${windowText(boostedLow)}, reset ${windowText(afterReset)})`,
+    );
+    await probe.getByRole('button', { name: 'Channel processing for EQ Probe' }).click();
   });
 
   await step('Open reads an earlier-main interchange file with scenes, virtual demo, chroma and title fields', async () => {
