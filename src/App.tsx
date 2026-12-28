@@ -33,6 +33,10 @@ export default function App() {
           state.setContextMenu(null);
           return;
         }
+        if (document.fullscreenElement) {
+          void document.exitFullscreen();
+          return;
+        }
         if (state.cleanOutput) {
           state.toggleCleanOutput();
           return;

@@ -15,6 +15,62 @@ export function getMediaRuntime(id: string): MediaRuntime | undefined {
   return runtimes.get(id);
 }
 
+export interface ClipPlayback {
+  paused: boolean;
+  ended: boolean;
+  currentTime: number;
+  duration: number;
+}
+
+function getClipElement(id: string): HTMLVideoElement | HTMLAudioElement | undefined {
+  const runtime = runtimes.get(id);
+  return runtime?.video ?? runtime?.audio;
+}
+
+/** Reads the live play position of a video or audio file input. */
+export function getClipPlayback(id: string): ClipPlayback | null {
+  const el = getClipElement(id);
+  if (!el) return null;
+  const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+  return {
+    paused: el.paused,
+    ended: el.ended,
+    currentTime: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+    duration,
+  };
+}
+
+/** Plays or pauses a video or audio file input. */
+export function toggleClipPlayback(id: string): void {
+  const el = getClipElement(id);
+  if (!el) return;
+  if (el.paused) {
+    if (el.ended) {
+      try {
+        el.currentTime = 0;
+      } catch {
+        // Ignore seek errors before metadata is ready.
+      }
+    }
+    void el.play().catch(() => undefined);
+  } else {
+    el.pause();
+  }
+}
+
+/** Restarts a video or audio file input from the beginning and plays it. */
+export function restartClipPlayback(id: string): boolean {
+  const el = getClipElement(id);
+  if (!el) return false;
+  try {
+    el.currentTime = 0;
+  } catch {
+    // Ignore seek errors before metadata is ready.
+  }
+  void el.play().catch(() => undefined);
+  return true;
+}
+
 export function attachStreamInput(input: InputDef, stream: MediaStream): void {
   detachMedia(input.id);
   const video = document.createElement('video');

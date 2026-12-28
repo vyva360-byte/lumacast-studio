@@ -15,6 +15,32 @@ const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lumacast-smoke-'));
 const PROGRAM = 'canvas[aria-label="Program monitor"]';
 const PREVIEW = 'canvas[aria-label="Preview monitor"]';
 
+/** Writes a mono 16-bit PCM sine WAV so Chromium's fake microphone has a steady signal. */
+function writeToneWav(filePath, sampleRate = 48000, seconds = 2, frequency = 440, amplitude = 0.35) {
+  const frames = Math.floor(sampleRate * seconds);
+  const buffer = Buffer.alloc(44 + frames * 2);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + frames * 2, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(frames * 2, 40);
+  for (let i = 0; i < frames; i += 1) {
+    buffer.writeInt16LE(Math.round(amplitude * Math.sin((2 * Math.PI * frequency * i) / sampleRate) * 32767), 44 + i * 2);
+  }
+  writeFileSync(filePath, buffer);
+}
+
+const fakeMicWavPath = path.join(tmpDir, 'fake-mic.wav');
+writeToneWav(fakeMicWavPath);
+
 let server = null;
 let browser = null;
 let passed = 0;
@@ -171,6 +197,49 @@ async function canvasPixels(page, selector, points) {
   );
 }
 
+async function greenPixelCount(page, selector, region) {
+  return page.evaluate(
+    ({ selector, region }) => {
+      const canvas = document.querySelector(selector);
+      if (!(canvas instanceof HTMLCanvasElement)) return -1;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return -1;
+      const [x, y, w, h] = region;
+      const data = ctx.getImageData(x, y, w, h).data;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (g > 150 && g > r + 60 && g > b + 25) count += 1;
+      }
+      return count;
+    },
+    { selector, region },
+  );
+}
+
+/** Reads the Master limiter gain-reduction readout over a window and returns its most negative value. */
+async function limiterReductionMin(page) {
+  let min = 0;
+  const end = Date.now() + 950;
+  while (Date.now() < end) {
+    const text = await page.locator('.limiter-gr').innerText();
+    const match = /(-?\d+(?:\.\d+)?)\s*dB/.exec(text);
+    if (match) min = Math.min(min, Number(match[1]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return min;
+}
+
+async function clipPosition(page) {
+  const span = page.locator('.clip-transport .clip-time').first();
+  return {
+    current: Number(await span.getAttribute('data-current')),
+    duration: Number(await span.getAttribute('data-duration')),
+  };
+}
+
 async function waitForTileReady(page, name, timeout = 12000) {
   await page.waitForFunction(
     (tileName) => {
@@ -264,7 +333,12 @@ async function main() {
     browser = await chromium.launch({
       headless: true,
       executablePath,
-      args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'],
+      args: [
+        '--autoplay-policy=no-user-gesture-required',
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${fakeMicWavPath}`,
+      ],
     });
   } catch (error) {
     const hint = executablePath
@@ -639,7 +713,7 @@ async function main() {
     assert((await tileNames(page)).length === before + 1, 'Video drop should add one input');
   });
 
-  await step('video Playback card controls Loop and speed', async () => {
+  await step('video Playback card controls Loop, speed, transport and Restart on take', async () => {
     await tile(page, 'Dropped Clip').dblclick();
     const card = page.locator('.insp-card', { hasText: 'PLAYBACK' });
     await card.waitFor({ state: 'visible' });
@@ -652,6 +726,113 @@ async function main() {
     assert((await card.locator('.insp-badge').innerText()).trim() === '1.50×', 'Playback badge should show 1.50×');
     assert((await card.getByLabel('Playback speed', { exact: true }).inputValue()) === '1.5', 'Playback speed slider should be 1.5');
     assert((await card.getByRole('button', { name: '1.5×', exact: true }).getAttribute('aria-pressed')) === 'true', '1.5× speed preset should be active');
+
+    const restart = card.getByRole('switch', { name: 'Restart on take' });
+    assert((await restart.getAttribute('aria-checked')) === 'false', 'Restart on take should default to off');
+    await restart.click();
+    assert((await restart.getAttribute('aria-checked')) === 'true', 'Restart on take should turn on');
+
+    // Slow the clip down so the play head can be read between transport and take checks.
+    await setRange(card.getByLabel('Playback speed', { exact: true }), 0.25);
+    await page.waitForTimeout(150);
+    assert((await card.locator('.insp-badge').innerText()).trim() === '0.25×', 'Playback badge should show 0.25×');
+    const transport = card.locator('.clip-transport');
+    await transport.waitFor({ state: 'visible' });
+    const timeLabel = (await transport.locator('.clip-time').innerText()).trim();
+    assert(/^\d+:\d{2}\.\d \/ \d+:\d{2}\.\d$/.test(timeLabel), `Clip position readout should show current / duration, saw "${timeLabel}"`);
+    assert((await clipPosition(page)).duration > 0.2, 'Dropped clip should report a playable duration');
+    assert((await transport.getAttribute('aria-label')) === 'Clip transport for Dropped Clip', 'Clip transport should name the input');
+
+    // Pause freezes the position, Play resumes it, and Restart starts the clip from the beginning.
+    // The readout polls every 120 ms, so wait for its position to reset before waiting for a later position.
+    await transport.getByRole('button', { name: 'Restart clip' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < 0.2;
+    }, undefined, { timeout: 1500 });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) >= 0.55;
+    }, undefined, { timeout: 8000 });
+    await transport.getByRole('button', { name: 'Pause clip' }).click();
+    await transport.getByRole('button', { name: 'Play clip' }).waitFor({ state: 'visible' });
+    const pausedAt = (await clipPosition(page)).current;
+    assert(pausedAt > 0.4, `Clip should pause past the halfway point, saw ${pausedAt}`);
+    await page.waitForTimeout(220);
+    const stillPaused = (await clipPosition(page)).current;
+    assert(Math.abs(stillPaused - pausedAt) < 0.02, `Paused clip position moved from ${pausedAt} to ${stillPaused}`);
+
+    await transport.getByRole('button', { name: 'Play clip' }).click();
+    await transport.getByRole('button', { name: 'Pause clip' }).waitFor({ state: 'visible' });
+    await page.waitForTimeout(260);
+    await transport.getByRole('button', { name: 'Pause clip' }).click();
+    await transport.getByRole('button', { name: 'Play clip' }).waitFor({ state: 'visible' });
+    const played = (await clipPosition(page)).current;
+    assert(played > pausedAt + 0.03, `Play should advance the clip (paused ${pausedAt}, played ${played})`);
+
+    await transport.getByRole('button', { name: 'Restart clip' }).click();
+    await transport.getByRole('button', { name: 'Pause clip' }).waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < 0.35;
+    }, undefined, { timeout: 1500 });
+    const restarted = (await clipPosition(page)).current;
+    assert(restarted < 0.45 && restarted < played - 0.1, `Restart clip should start over (was ${played}, now ${restarted})`);
+    await page.waitForTimeout(420);
+    const afterRestart = (await clipPosition(page)).current;
+    assert(afterRestart > restarted + 0.04, `Restarted clip should keep playing (${restarted} to ${afterRestart})`);
+
+    // Studio Wide is on Program and the clip is queued in Preview: Cut it live to check Restart on take.
+    const transportCard = page.locator('.insp-card', { hasText: 'PLAYBACK' });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) >= 0.55;
+    }, undefined, { timeout: 8000 });
+    await page.waitForTimeout(140);
+    const beforeCut = (await clipPosition(page)).current;
+    await page.locator('.cut-btn').click();
+    assert((await sourceName(page, 'program')) === 'Dropped Clip', 'Cut should put Dropped Clip on Program');
+    await page.waitForFunction((prev) => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < prev - 0.15;
+    }, beforeCut, { timeout: 2000 });
+    const afterCut = (await clipPosition(page)).current;
+    assert(afterCut < 0.5, `Cut should restart the clip from the start (before ${beforeCut}, after ${afterCut})`);
+
+    // Cut Studio Wide back, then take the clip with the T-bar to check the manual transition hook.
+    await page.locator('.cut-btn').click();
+    assert((await sourceName(page, 'program')) === 'Studio Wide', 'Studio Wide should return to Program before the T-bar take');
+    await transportCard.getByRole('button', { name: 'Restart clip' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < 0.2;
+    }, undefined, { timeout: 1500 });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) >= 0.55;
+    }, undefined, { timeout: 8000 });
+    await page.waitForTimeout(140);
+    const beforeTbar = (await clipPosition(page)).current;
+    const tbar = page.locator('[aria-label="Manual transition T-bar"]');
+    await tbar.focus();
+    for (let i = 0; i < 10; i += 1) await page.keyboard.press('ArrowUp');
+    assert((await sourceName(page, 'program')) === 'Dropped Clip', 'T-bar at 100% should take Dropped Clip to Program');
+    await page.waitForFunction((prev) => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < prev - 0.15;
+    }, beforeTbar, { timeout: 2000 });
+    const afterTbar = (await clipPosition(page)).current;
+    assert(afterTbar < 0.5, `T-bar take should restart the clip from the start (before ${beforeTbar}, after ${afterTbar})`);
+
+    // Leave Studio Wide on Program, the clip queued in Preview, speed at 1.5× and Restart on take on.
+    await page.locator('.cut-btn').click();
+    assert((await sourceName(page, 'program')) === 'Studio Wide', 'Studio Wide should be back on Program before Save');
+    await transportCard.getByRole('button', { name: '1.5×', exact: true }).click();
+    await page.waitForTimeout(150);
+    assert((await transportCard.locator('.insp-badge').innerText()).trim() === '1.50×', 'Playback badge should return to 1.50×');
+    assert((await transportCard.getByRole('switch', { name: 'Restart on take' }).getAttribute('aria-checked')) === 'true', 'Restart on take should stay on');
+    await tile(page, 'Dropped Clip').click();
+    await transportCard.waitFor({ state: 'visible' });
   });
 
   await step('undo restores a removed media input from the local asset store', async () => {
@@ -664,14 +845,53 @@ async function main() {
     await card.waitFor({ state: 'visible' });
     assert((await card.getByRole('switch', { name: 'Loop video' }).getAttribute('aria-checked')) === 'false', 'Restored clip should keep Loop off');
     assert((await card.getByLabel('Playback speed', { exact: true }).inputValue()) === '1.5', 'Restored clip should keep its speed');
+    assert((await card.getByRole('switch', { name: 'Restart on take' }).getAttribute('aria-checked')) === 'true', 'Restored clip should keep Restart on take');
   });
 
-  await step('recording captures Program, downloads a file and lists it in Recordings', async () => {
+  await step('recording pauses, resumes with the timer frozen and still downloads a file', async () => {
     const before = await tileNames(page);
     await page.locator('.rec-action').click();
     await page.waitForFunction(() => document.querySelector('.rec-action')?.classList.contains('is-recording'));
     await page.waitForSelector('.monitor-program .screen-chip.is-rec', { timeout: 5000 });
-    await page.waitForTimeout(1700);
+    await page.waitForTimeout(650);
+    await page.locator('.rec-pause').click();
+    await page.waitForFunction(() => document.querySelector('.rec-pause')?.getAttribute('aria-label') === 'Resume recording');
+    assert((await page.locator('.footer-status').innerText()).includes('PAUSED'), 'Footer status should show PAUSED');
+    assert((await page.locator('.monitor-program .screen-chip.is-rec').innerText()).includes('PAUSED'), 'Program monitor chip should show PAUSED');
+    const pausedTimer = (await page.locator('.rec-action .tabular').innerText()).trim();
+    await page.waitForTimeout(600);
+    assert(
+      (await page.locator('.rec-action .tabular').innerText()).trim() === pausedTimer,
+      'Recording timer should stay frozen while paused',
+    );
+
+    // The Recordings dialog offers the same Pause and Resume control while the recording is open.
+    await page.locator('.rec-caret').click();
+    const recDialog = page.getByRole('dialog', { name: 'Recordings' });
+    await recDialog.waitFor({ state: 'visible' });
+    assert(
+      (await recDialog.locator('.callout.is-rec').innerText()).includes('Recording is paused'),
+      'Recordings dialog should show the paused callout',
+    );
+    await recDialog.getByRole('button', { name: 'Resume', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.rec-pause')?.getAttribute('aria-label') === 'Pause recording');
+    assert(
+      (await recDialog.locator('.callout.is-rec').innerText()).includes('Recording is in progress'),
+      'Recordings dialog should show recording in progress after Resume',
+    );
+    await page.waitForTimeout(1150);
+    assert(
+      (await recDialog.locator('.callout.is-rec .tabular').innerText()).trim() !== pausedTimer,
+      'Recording timer should advance after Resume',
+    );
+    await recDialog.getByRole('button', { name: 'Pause', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.rec-pause')?.getAttribute('aria-label') === 'Resume recording');
+    await recDialog.getByRole('button', { name: 'Close dialog' }).click();
+    await recDialog.waitFor({ state: 'hidden' });
+    await page.locator('.rec-pause').click();
+    await page.waitForFunction(() => document.querySelector('.rec-pause')?.getAttribute('aria-label') === 'Pause recording');
+    await page.waitForTimeout(900);
+
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 20000 }),
       page.locator('.rec-action').click(),
@@ -719,8 +939,45 @@ async function main() {
     const previewFrame = await canvasStats(popup, '#lumacast-out2');
     assert(previewFrame && previewFrame.avg > 6, `Output 2 Preview frame looks blank (avg ${previewFrame?.avg})`);
     assert(previewFrame.hash !== programFrame.hash, 'Output 2 should change when the source changes from Program to Preview');
+    const outFs = popup.locator('#lumacast-out2-fs');
+    assert((await outFs.innerText()).trim() === 'Fullscreen', 'Output 2 window should start with a Fullscreen button');
+    await outFs.click();
+    await popup.waitForFunction(
+      () => Boolean(document.fullscreenElement) && document.getElementById('lumacast-out2-fs')?.textContent?.trim() === 'Exit fullscreen',
+    );
+    await outFs.click();
+    await popup.waitForFunction(
+      () => !document.fullscreenElement && document.getElementById('lumacast-out2-fs')?.textContent?.trim() === 'Fullscreen',
+    );
     await popup.close();
     await page.waitForTimeout(150);
+  });
+
+  await step('Settings and Stream modal save recording and stream bitrate choices', async () => {
+    await page.locator('.header-actions button', { hasText: 'Settings' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Production settings' });
+    await dialog.waitFor({ state: 'visible' });
+    const recordBitrate = dialog.getByLabel('Recording bitrate');
+    assert((await recordBitrate.inputValue()) === '6', `Default recording bitrate should be 6 Mbps at 720p, saw ${await recordBitrate.inputValue()}`);
+    await setRange(recordBitrate, 8);
+    await page.waitForTimeout(120);
+    assert((await recordBitrate.inputValue()) === '8', 'Recording bitrate slider should move to 8 Mbps');
+    const readout = dialog.locator('.settings-section', { hasText: 'Recording bitrate' }).locator('.fader-value');
+    assert((await readout.innerText()).trim() === '8.0 Mbps', `Recording bitrate readout was ${await readout.innerText()}`);
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.locator('.stream-action').click();
+    const streamDialog = page.getByRole('dialog', { name: 'Go live' });
+    await streamDialog.waitFor({ state: 'visible' });
+    const cap = streamDialog.getByLabel('Stream video bitrate');
+    assert((await cap.inputValue()) === '0', 'Stream video bitrate should default to Auto');
+    const choices = await cap.locator('option').allTextContents();
+    assert(choices.join('|') === 'Auto (no cap)|2 Mbps|4 Mbps|6 Mbps|8 Mbps|10 Mbps', `Stream bitrate options were ${choices.join(', ')}`);
+    await cap.selectOption('6000');
+    assert((await cap.inputValue()) === '6000', 'Stream video bitrate should select 6 Mbps');
+    await streamDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await streamDialog.waitFor({ state: 'hidden' });
   });
 
   let savedPath = '';
@@ -747,7 +1004,14 @@ async function main() {
     const pipSceneInput = project.inputs.find((input) => input.id === 'scene-pip');
     assert(pipSceneInput?.type === 'scene' && pipSceneInput.sceneId === 'scene-pip', 'Scene inputs should carry sceneId');
     const clip = project.inputs.find((input) => input.name === 'Dropped Clip');
-    assert(clip && clip.type === 'video' && clip.loop === false && clip.playbackRate === 1.5 && clip.assetId, 'Saved video should keep loop, speed and assetId');
+    assert(
+      clip && clip.type === 'video' && clip.loop === false && clip.playbackRate === 1.5 && clip.restartOnTake === true && clip.assetId,
+      'Saved video should keep loop, speed, Restart on take and assetId',
+    );
+    assert(
+      project.settings.encoding && project.settings.encoding.recordBitrateKbps === 8000 && project.settings.encoding.streamMaxBitrateKbps === 6000,
+      `Saved encoding settings mismatch: ${JSON.stringify(project.settings.encoding)}`,
+    );
     assert(project.inputs.some((input) => input.name === 'Dropped Logo' && input.type === 'image'), 'Saved image input missing');
     assert(!JSON.stringify(project.inputs).match(/loadError|loading|replayNonce|assetUrl/), 'Saved inputs should not contain runtime-only fields');
     const padInput = project.inputs.find((input) => input.name === 'Control Room Pad');
@@ -926,6 +1190,17 @@ async function main() {
     assert(gridStats && gridStats.width === 1600 && gridStats.height === 900, `Multiview canvas should be 1600x900, saw ${gridStats?.width}x${gridStats?.height}`);
     assert(gridStats.avg > 5 && gridStats.nonBlack > 0.2, `Multiview canvas looks blank (avg ${gridStats?.avg})`);
 
+    await dialog.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await page.waitForFunction(() => document.fullscreenElement?.classList.contains('multiview-view') === true);
+    await page.waitForTimeout(250);
+    const fullscreenGrid = await canvasStats(page, gridSelector);
+    assert(
+      fullscreenGrid && fullscreenGrid.width === 1600 && fullscreenGrid.height === 900 && fullscreenGrid.avg > 5,
+      'Multiview should keep drawing in fullscreen',
+    );
+    await dialog.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+    await page.waitForFunction(() => document.fullscreenElement === null);
+
     // Above 16 inputs the grid stays 4x4: cell 0 is x=46..414, y=18..225. Sample top borders of cells.
     const cellTop = (col, row) => [46 + col * 380 + 184, 18 + row * 219 + 2];
     const tally = await canvasPixels(page, gridSelector, [
@@ -1024,6 +1299,16 @@ async function main() {
     assert(
       popupPageTwoPixels[2][0] + popupPageTwoPixels[2][1] + popupPageTwoPixels[2][2] < 70,
       `Pop-out page 2 cell 1 should stay empty, saw rgb(${popupPageTwoPixels[2].slice(0, 3).join(', ')})`,
+    );
+    const mvFs = mvPopup.locator('#lumacast-mv-fs');
+    assert((await mvFs.innerText()).trim() === 'Fullscreen', 'Multiview pop-out should start with a Fullscreen button');
+    await mvFs.click();
+    await mvPopup.waitForFunction(
+      () => Boolean(document.fullscreenElement) && document.getElementById('lumacast-mv-fs')?.textContent?.trim() === 'Exit fullscreen',
+    );
+    await mvFs.click();
+    await mvPopup.waitForFunction(
+      () => !document.fullscreenElement && document.getElementById('lumacast-mv-fs')?.textContent?.trim() === 'Fullscreen',
     );
     await mvPopup.close();
     await page.waitForTimeout(150);
@@ -1540,6 +1825,212 @@ async function main() {
     await probe.getByRole('button', { name: 'Channel processing for EQ Probe' }).click();
   });
 
+  await step('audio file Play, Pause and Restart control the probe clip in Control', async () => {
+    await tile(page, 'EQ Probe').dblclick();
+    await page.locator('[role="tab"]', { hasText: 'Control' }).click();
+    const card = page.locator('.insp-card', { hasText: 'AUDIO LEVEL' });
+    await card.waitFor({ state: 'visible' });
+    assert((await card.locator('.insp-badge').innerText()).trim() === 'MEDIA AUDIO', 'Audio file should show the MEDIA AUDIO badge');
+    const transport = card.locator('.clip-transport');
+    await transport.waitFor({ state: 'visible' });
+    assert((await transport.getAttribute('aria-label')) === 'Clip transport for EQ Probe', 'Audio clip transport should name the input');
+    const duration = Number(await transport.locator('.clip-time').getAttribute('data-duration'));
+    assert(duration > 0.5, `Audio probe duration should load, saw ${duration}`);
+
+    const pauseButton = transport.getByRole('button', { name: 'Pause clip' });
+    const playButton = transport.getByRole('button', { name: 'Play clip' });
+    await pauseButton.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) >= 0.15;
+    }, undefined, { timeout: 4000 });
+    await pauseButton.click();
+    await playButton.waitFor({ state: 'visible' });
+    const pausedAt = (await clipPosition(page)).current;
+    await page.waitForTimeout(220);
+    assert(Math.abs((await clipPosition(page)).current - pausedAt) < 0.02, `Paused audio clip should hold its position (${pausedAt})`);
+
+    await playButton.click();
+    await pauseButton.waitFor({ state: 'visible' });
+    await page.waitForTimeout(90);
+    await pauseButton.click();
+    await playButton.waitFor({ state: 'visible' });
+    const played = (await clipPosition(page)).current;
+    const advance = played > pausedAt ? played - pausedAt : played + duration - pausedAt;
+    assert(advance > 0.03, `Play should advance the audio clip (paused ${pausedAt}, played ${played})`);
+
+    await playButton.click();
+    await pauseButton.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) >= 0.62;
+    }, undefined, { timeout: 4000 });
+    await pauseButton.click();
+    await playButton.waitFor({ state: 'visible' });
+    const late = (await clipPosition(page)).current;
+    assert(late > 0.55, `Audio clip should reach the later part before Restart, saw ${late}`);
+
+    await transport.getByRole('button', { name: 'Restart clip' }).click();
+    await pauseButton.waitFor({ state: 'visible' });
+    const resetBelow = Math.min(0.4, late - 0.15);
+    await page.waitForFunction((below) => {
+      const el = document.querySelector('.clip-transport .clip-time');
+      return Boolean(el) && Number(el.getAttribute('data-current')) < below;
+    }, resetBelow, { timeout: 1500 });
+    const restarted = (await clipPosition(page)).current;
+    assert(restarted < resetBelow, `Restart clip should start the audio over (was ${late}, now ${restarted})`);
+    await page.waitForTimeout(150);
+    const afterRestart = (await clipPosition(page)).current;
+    assert(afterRestart > restarted + 0.03, `Restarted audio clip should keep playing (${restarted} to ${afterRestart})`);
+    assert((await pauseButton.count()) === 1, 'Audio clip should be playing at the end of the transport checks');
+  });
+
+  await step('Master limiter catches a loud probe and lowers Master level', async () => {
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const probe = page.locator('.mix-channel', { hasText: 'EQ Probe' });
+    await probe.waitFor({ state: 'visible' });
+    const probeFx = probe.getByRole('button', { name: 'Channel processing for EQ Probe' });
+    if ((await probeFx.getAttribute('aria-expanded')) !== 'true') await probeFx.click();
+    const probeVolume = probe.getByLabel('EQ Probe volume', { exact: true });
+    const probeGain = probe.getByLabel('EQ Probe gain trim');
+    await setRange(probeVolume, 1);
+    await setRange(probeGain, 24);
+    const limiterSwitch = page.getByRole('switch', { name: 'Master limiter' });
+    const threshold = page.getByLabel('Limiter threshold');
+    const gr = page.locator('.limiter-gr');
+    assert((await limiterSwitch.getAttribute('aria-checked')) === 'false', 'Master limiter should start off');
+    assert((await threshold.inputValue()) === '-6', `Limiter threshold should default to -6 dB, saw ${await threshold.inputValue()}`);
+    assert((await gr.innerText()).includes('0.0 dB'), `Limiter readout should start at 0.0 dB, saw ${await gr.innerText()}`);
+    await page.waitForTimeout(600);
+    const offMin = await limiterReductionMin(page);
+    assert(offMin === 0, `Limiter readout should stay at 0.0 dB while off, saw ${offMin}`);
+
+    await limiterSwitch.click();
+    assert((await limiterSwitch.getAttribute('aria-checked')) === 'true', 'Master limiter should turn on');
+    await page.waitForTimeout(500);
+    const atMinus6 = await limiterReductionMin(page);
+    assert(atMinus6 < -1, `Limiter should show gain reduction on a loud probe, saw ${atMinus6} dB`);
+    assert((await page.locator('.limiter-gr.is-active').count()) === 1, 'Limiter readout should highlight while reducing gain');
+
+    await setRange(threshold, -24);
+    assert((await threshold.inputValue()) === '-24', 'Limiter threshold should set to -24 dB');
+    await page.waitForTimeout(500);
+    const atMinus24 = await limiterReductionMin(page);
+    assert(atMinus24 < atMinus6 - 4, `Lower threshold should add gain reduction (at -6: ${atMinus6}, at -24: ${atMinus24})`);
+
+    await setRange(threshold, -6);
+    await limiterSwitch.click();
+    assert((await limiterSwitch.getAttribute('aria-checked')) === 'false', 'Master limiter should turn off again');
+    await page.waitForTimeout(700);
+    const offAgain = await limiterReductionMin(page);
+    assert(offAgain === 0, `Limiter readout should return to 0.0 dB when off, saw ${offAgain}`);
+
+    // Restore the probe channel so the microphone and Multiview checks start from the earlier mix.
+    await setRange(probeGain, 0);
+    await setRange(probeVolume, 0.4);
+    await probeFx.click();
+  });
+
+  await step('Microphone input captures audio, meters live and mutes cleanly', async () => {
+    const before = (await tileNames(page)).length;
+    await page.locator('.footer-add').click();
+    const addDialog = page.getByRole('dialog', { name: 'Add an input' });
+    await addDialog.waitFor({ state: 'visible' });
+    await addDialog.locator('.add-card', { hasText: 'Microphone' }).first().click();
+    await page.waitForFunction((count) => document.querySelectorAll('.input-tile').length === count + 1, before, { timeout: 12000 });
+    await waitForTileReady(page, 'Microphone 1');
+    assert((await tileNames(page)).includes('Microphone 1'), 'Add Input should create Microphone 1');
+    assert((await addDialog.count()) === 0, 'Add Input dialog should close after adding a microphone');
+
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const mic = page.locator('.mix-channel', { hasText: 'Microphone 1' });
+    await mic.waitFor({ state: 'visible' });
+    assert((await mic.locator('.mix-channel-kind').innerText()).trim().toLowerCase() === 'microphone', 'Mic channel should show the Microphone kind');
+    const meter = mic.locator('.stereo-meter');
+    await page.waitForTimeout(900);
+    const live = await meterWindow(meter, 800);
+    assert(live.avg > 0.08, `Fake microphone should meter live (${windowText(live)})`);
+
+    const mute = mic.getByRole('button', { name: 'Mute Microphone 1' });
+    await mute.click();
+    const unmute = mic.getByRole('button', { name: 'Unmute Microphone 1' });
+    assert((await unmute.getAttribute('aria-pressed')) === 'false', 'Microphone mute button should show muted');
+    await page.waitForTimeout(1900);
+    const muted = await meterWindow(meter, 700);
+    assert(muted.avg < 0.05, `Muted microphone should stop metering (${windowText(muted)})`);
+    await unmute.click();
+    await page.waitForTimeout(700);
+    const reopened = await meterWindow(meter, 800);
+    assert(reopened.avg > 0.08, `Unmuted microphone should meter again (${windowText(reopened)})`);
+
+    // Undo of a removed live microphone must not leave a silent channel with no feedback.
+    await mic.locator('.mix-channel-name').click();
+    const audioCard = page.locator('.insp-card', { hasText: 'AUDIO LEVEL' });
+    await audioCard.waitFor({ state: 'visible' });
+    assert((await audioCard.locator('.insp-badge').innerText()).trim() === 'LIVE MIC', 'Control should show the live microphone card');
+    await page.getByRole('button', { name: 'Remove input' }).click();
+    await page.waitForFunction((count) => document.querySelectorAll('.input-tile').length === count - 1, before + 1);
+    await page.getByRole('button', { name: 'Undo last edit' }).click();
+    await page.waitForFunction((count) => document.querySelectorAll('.input-tile').length === count, before + 1);
+    const restoredMic = page.locator('.input-tile[aria-label^="Microphone 1."]');
+    await restoredMic.locator('.tile-status.is-error').waitFor({ state: 'visible' });
+    assert((await restoredMic.locator('.tile-status.is-error').innerText()).includes('Offline'), 'Restored microphone tile should show Offline');
+    await restoredMic.dblclick();
+    await page.waitForFunction(() =>
+      document.querySelector('.control-pane .callout.is-warn')?.textContent?.includes('microphone needs to connect again'),
+    );
+    assert(
+      (await page.locator('.control-pane .callout.is-warn').innerText()).includes('microphone needs to connect again'),
+      'Restored microphone should explain that it must reconnect',
+    );
+  });
+
+  await step('Multiview shows live level bars for audio channels and hides them when muted', async () => {
+    await page.getByRole('button', { name: 'Multiview', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Multiview' });
+    await dialog.waitFor({ state: 'visible' });
+    const gridSelector = '.multiview-view canvas[aria-label="Multiview grid"]';
+    await page.waitForTimeout(500);
+    // Page 1 is a 4x4 grid. Control Room Pad is input 11 (row 2, column 2 of the grid); the stereo bars sit bottom-right.
+    const padMeterRegion = [1149, 625, 18, 30];
+    let liveGreen = 0;
+    for (let i = 0; i < 16 && liveGreen === 0; i += 1) {
+      await page.waitForTimeout(150);
+      liveGreen = Math.max(liveGreen, await greenPixelCount(page, gridSelector, padMeterRegion));
+    }
+    assert(liveGreen > 0, 'Multiview should draw green level bars for the live pad');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.locator('[role="tab"]', { hasText: 'Mixer' }).click();
+    const pad = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await pad.waitFor({ state: 'visible' });
+    const padMeter = pad.locator('.stereo-meter');
+    await pad.getByRole('button', { name: 'Mute Control Room Pad' }).click();
+    let quiet = false;
+    for (let i = 0; i < 60 && !quiet; i += 1) {
+      const levels = await meterLevels(padMeter);
+      quiet = levels.length > 0 && Math.max(...levels) <= 0.013;
+      if (!quiet) await page.waitForTimeout(100);
+    }
+    assert(quiet, 'Pad meter should fall to its floor after muting');
+    await page.waitForTimeout(250);
+
+    await page.getByRole('button', { name: 'Multiview', exact: true }).click();
+    const mutedDialog = page.getByRole('dialog', { name: 'Multiview' });
+    await mutedDialog.waitFor({ state: 'visible' });
+    await page.waitForTimeout(450);
+    let mutedGreen = 0;
+    for (let i = 0; i < 8; i += 1) {
+      await page.waitForTimeout(150);
+      mutedGreen = Math.max(mutedGreen, await greenPixelCount(page, gridSelector, padMeterRegion));
+    }
+    assert(mutedGreen === 0, `Muted pad should show no green meter fill in Multiview, saw ${mutedGreen} green pixels`);
+    await page.keyboard.press('Escape');
+    await mutedDialog.waitFor({ state: 'hidden' });
+    await pad.getByRole('button', { name: 'Unmute Control Room Pad' }).click();
+  });
+
   await step('Open reads an earlier-main interchange file with scenes, virtual demo, chroma and title fields', async () => {
     const earlier = {
       format: 'lumacast',
@@ -1633,8 +2124,37 @@ async function main() {
       undefined,
       { timeout: 10000 },
     );
+    const outFs = popup.locator('#lumacast-out-fs');
+    assert((await outFs.innerText()).trim() === 'Fullscreen', 'Clean output pop-out should start with a Fullscreen button');
+    await outFs.click();
+    await popup.waitForFunction(
+      () => Boolean(document.fullscreenElement) && document.getElementById('lumacast-out-fs')?.textContent?.trim() === 'Exit fullscreen',
+    );
+    await outFs.click();
+    await popup.waitForFunction(
+      () => !document.fullscreenElement && document.getElementById('lumacast-out-fs')?.textContent?.trim() === 'Fullscreen',
+    );
     await popup.close();
 
+    const fsButton = dialog.getByRole('button', { name: 'Fullscreen', exact: true });
+    await fsButton.click();
+    await page.waitForFunction(() => document.fullscreenElement?.classList.contains('clean-output') === true);
+    assert(await dialog.locator('.clean-fs-exit').isVisible(), 'Fullscreen clean output should show the exit control');
+    assert(
+      (await dialog.locator('.clean-bar').evaluate((el) => getComputedStyle(el).display)) === 'none',
+      'Fullscreen clean output should hide the top bar',
+    );
+    const fullscreenStats = await canvasStats(page, '.clean-canvas', [0.67, 0.65, 0.96, 0.95]);
+    assert(fullscreenStats && fullscreenStats.avg > 8, 'Fullscreen clean output should keep drawing Program');
+    await dialog.locator('.clean-fs-exit').click();
+    await page.waitForFunction(() => document.fullscreenElement === null);
+    assert(await dialog.isVisible(), 'Leaving fullscreen should keep clean output open');
+
+    await fsButton.click();
+    await page.waitForFunction(() => document.fullscreenElement?.classList.contains('clean-output') === true);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.fullscreenElement === null);
+    assert(await dialog.isVisible(), 'The first Escape should exit fullscreen only');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
   });

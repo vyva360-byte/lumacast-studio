@@ -1,7 +1,7 @@
 import { audioEngine } from '../audio/AudioEngine';
 import { getDemoImage } from '../lib/demoAssets';
 import { getMediaRuntime } from '../lib/media';
-import { multiviewPage, multiviewRects } from '../lib/multiview';
+import { multiviewMeterRects, multiviewPage, multiviewRects } from '../lib/multiview';
 import { drawTitle } from '../lib/titles';
 import { clamp, coverCrop, easeInOut, easeOut, hexToRgb, lerp, presetBox, smoothstep, uid } from '../lib/utils';
 import { useStudio } from '../state/store';
@@ -262,6 +262,8 @@ export class StudioEngine {
       project.overlays.forEach((id, channel) => {
         if (id === input.id && project.overlayActive[channel]) overlayChannels.push(channel);
       });
+      const meter = input.hasAudio ? multiviewMeterRects(rect) : null;
+      const levels = meter ? audioEngine.getInputLevels(input.id) : null;
 
       if (sctx) {
         sctx.save();
@@ -307,8 +309,30 @@ export class StudioEngine {
       ctx.font = `700 15px ${MV_SANS}`;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#f5f7f4';
-      const nameMax = Math.max(24, rect.w - (chip + 10 + 8) - 12);
-      ctx.fillText(this.truncateText(ctx, input.name, nameMax), chipX + chip + 8, chipY + chip / 2 + 0.5);
+      const nameStart = chipX + chip + 8;
+      const nameMax = meter
+        ? Math.max(24, meter.left.x - 10 - nameStart)
+        : Math.max(24, rect.w - (chip + 10 + 8) - 12);
+      ctx.fillText(this.truncateText(ctx, input.name, nameMax), nameStart, chipY + chip / 2 + 0.5);
+
+      // Stereo audio level bars sit at the right edge of the name plate for channels with audio.
+      if (meter && levels) {
+        const drawMeterBar = (bar: { x: number; y: number; w: number; h: number }, level: number) => {
+          const radius = Math.min(bar.w / 2, 2);
+          rr(ctx, bar.x, bar.y, bar.w, bar.h, radius);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+          ctx.fill();
+          const value = clamp(level);
+          if (value > 0.015) {
+            const fillH = Math.max(1.5, bar.h * value);
+            rr(ctx, bar.x, bar.y + bar.h - fillH, bar.w, fillH, radius);
+            ctx.fillStyle = '#38e08f';
+            ctx.fill();
+          }
+        };
+        drawMeterBar(meter.left, levels.l);
+        drawMeterBar(meter.right, levels.r);
+      }
 
       // Tally pills in the top-right corner.
       const pills: { text: string; bg: string; fg: string }[] = [];
@@ -896,7 +920,8 @@ export class StudioEngine {
         ctx.restore();
         return;
       }
-      case 'audio': {
+      case 'audio':
+      case 'mic': {
         const spectrum = audioEngine.getSpectrum(input.id, 56);
         drawAudioCard(ctx, input, W, H, now, spectrum);
         return;

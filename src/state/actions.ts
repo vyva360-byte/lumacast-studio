@@ -1,8 +1,18 @@
 import { audioEngine } from '../audio/AudioEngine';
 import { engine } from '../engine/StudioEngine';
 import { preloadDemoAssets } from '../lib/demoAssets';
+import { resolveEncoding } from '../lib/encoding';
+import { wireWindowFullscreenButton } from '../lib/fullscreen';
 import { deleteAsset, getAsset, putAsset } from '../lib/idb';
-import { attachBlobInput, attachStreamInput, attachSynthPad, detachAllMedia, detachMedia, getMediaRuntime } from '../lib/media';
+import {
+  attachBlobInput,
+  attachStreamInput,
+  attachSynthPad,
+  detachAllMedia,
+  detachMedia,
+  getMediaRuntime,
+  restartClipPlayback,
+} from '../lib/media';
 import { cleanProjectReferences, parseProjectFile, serializeProject } from '../lib/project';
 import { downloadBlob, safeFileName, uid } from '../lib/utils';
 import { makeDemoInput, makeTitleInput } from './seed';
@@ -50,14 +60,18 @@ function humanError(err: unknown, fallback = 'Something went wrong.'): string {
   return fallback;
 }
 
-function mediaError(err: unknown, source: 'camera' | 'screen'): string {
+function mediaError(err: unknown, source: 'camera' | 'screen' | 'microphone'): string {
   const name = err instanceof DOMException ? err.name : '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return source === 'camera'
-      ? 'Camera access was denied. Allow camera and microphone access in the browser, then try again.'
-      : 'Screen sharing was cancelled or blocked by the browser.';
+    if (source === 'camera') return 'Camera access was denied. Allow camera and microphone access in the browser, then try again.';
+    if (source === 'microphone') return 'Microphone access was denied. Allow microphone access in the browser, then try again.';
+    return 'Screen sharing was cancelled or blocked by the browser.';
   }
-  if (name === 'NotFoundError') return source === 'camera' ? 'No camera was found on this device.' : 'No screen was found to share.';
+  if (name === 'NotFoundError') {
+    if (source === 'camera') return 'No camera was found on this device.';
+    if (source === 'microphone') return 'No microphone was found on this device.';
+    return 'No screen was found to share.';
+  }
   if (name === 'NotReadableError') return 'The device is busy in another application.';
   if (name === 'OverconstrainedError') return 'The requested media settings are not supported by this device.';
   return humanError(err, `Could not start the ${source}.`);
@@ -90,6 +104,20 @@ function bumpReplayIfNeeded(inputId: string | null): void {
   }
 }
 
+/** Restarts a video clip marked Restart on take when it moves to Program. */
+function restartOnTakeIfNeeded(inputId: string | null): void {
+  if (!inputId) return;
+  const input = useStudio.getState().project.inputs.find((i) => i.id === inputId);
+  if (!input || input.type !== 'video' || !input.restartOnTake) return;
+  restartClipPlayback(inputId);
+}
+
+/** Restarts the incoming clip after a manual T-bar take commits to Program. */
+export function restartOnProgramTake(): void {
+  if (!engine.isManualTransition()) return;
+  restartOnTakeIfNeeded(useStudio.getState().project.programId);
+}
+
 export function queuePreview(id: string): void {
   const store = useStudio.getState();
   store.setPreview(id);
@@ -111,6 +139,7 @@ export function takeToProgram(): void {
   bumpReplayIfNeeded(previewId);
   const swapped = useStudio.getState().swapBuses();
   if (!swapped) return;
+  restartOnTakeIfNeeded(swapped.to);
   if (transitionType === 'cut' || settings.transitionDurationMs < 60) return;
   engine.startTransition(swapped.from, swapped.to, transitionType, settings.transitionDurationMs);
 }
@@ -129,6 +158,7 @@ export function cutToProgram(): void {
   engine.completeTransitionNow();
   bumpReplayIfNeeded(previewId);
   useStudio.getState().swapBuses();
+  restartOnTakeIfNeeded(previewId);
 }
 
 export function takeInputLive(id: string): void {
@@ -171,7 +201,7 @@ export function popOutOutput(): void {
   const stream = engine.captureProgramStream(state.project.settings.fps);
   win.document.open();
   win.document.write(
-    '<!doctype html><html><head><meta charset="utf-8"><title>LumaCast Output</title><style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}</style></head><body><video id="lumacast-out" autoplay muted playsinline></video></body></html>',
+    '<!doctype html><html><head><meta charset="utf-8"><title>LumaCast Output</title><style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}.fs{position:fixed;top:10px;right:10px;height:30px;padding:0 11px;border:1px solid rgba(255,255,255,.2);border-radius:7px;background:rgba(8,13,19,.72);color:#eef2f4;font:600 11.5px system-ui,sans-serif;cursor:pointer;opacity:.55;transition:opacity .15s ease}.fs:hover,.fs:focus-visible{opacity:1}</style></head><body><video id="lumacast-out" autoplay muted playsinline></video><button id="lumacast-out-fs" class="fs" type="button">Fullscreen</button></body></html>',
   );
   win.document.close();
   const video = win.document.getElementById('lumacast-out') as HTMLVideoElement | null;
@@ -179,6 +209,9 @@ export function popOutOutput(): void {
     video.srcObject = stream;
     void video.play().catch(() => undefined);
   }
+  wireWindowFullscreenButton(win, win.document.getElementById('lumacast-out-fs'), () =>
+    toast('Fullscreen was blocked by the browser.', 'warn'),
+  );
   win.addEventListener('beforeunload', () => {
     stream.getTracks().forEach((track) => track.stop());
   });
@@ -278,6 +311,38 @@ export async function addScreenInput(): Promise<void> {
     stream.getVideoTracks()[0]?.addEventListener('ended', () => toast(`${name} screen share ended.`, 'warn'));
   } catch (err) {
     toast(mediaError(err, 'screen'), 'error');
+  }
+}
+
+export async function addMicrophoneInput(): Promise<void> {
+  void audioEngine.resume();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast('Microphone capture is not available here. Use a browser on HTTPS or localhost.', 'error');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      toast('No microphone audio track was found on this device.', 'error');
+      return;
+    }
+    const name = nextInputName('Microphone', useStudio.getState().project.inputs);
+    const input: InputDef = {
+      id: uid('mic'),
+      type: 'mic',
+      name,
+      hasAudio: true,
+      volume: 0.85,
+      muted: false,
+    };
+    addAndQueue(input, `${name} connected. It is live in the Mixer now.`, true);
+    attachStreamInput(input, stream);
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => toast(`${name} capture ended.`, 'warn'));
+  } catch (err) {
+    toast(mediaError(err, 'microphone'), 'error');
   }
 }
 
@@ -401,7 +466,7 @@ export function duplicateInput(id: string): void {
   const store = useStudio.getState();
   const original = store.project.inputs.find((i) => i.id === id);
   if (!original) return;
-  if (original.type === 'camera' || original.type === 'screen') {
+  if (original.type === 'camera' || original.type === 'screen' || original.type === 'mic') {
     toast('Live captures cannot be duplicated. Add the device again instead.', 'warn');
     return;
   }
@@ -492,7 +557,7 @@ function reconcileRuntimeAfterHistory(before: Map<string, InputDef>): void {
       if (!runtime) attachSynthPad(input);
       continue;
     }
-    if (input.type === 'camera' || input.type === 'screen') {
+    if (input.type === 'camera' || input.type === 'screen' || input.type === 'mic') {
       // Capture streams cannot be restarted without another user gesture.
       if (!runtime && !input.loadError) useStudio.getState().updateInput(input.id, { loadError: true }, false);
       continue;
@@ -641,7 +706,7 @@ export async function loadProjectFile(file: File): Promise<void> {
     cleanOutput: false,
     multiviewOpen: false,
     ftb: false,
-    record: { status: 'idle', startedAt: null },
+    record: { status: 'idle', startedAt: null, paused: false, pausedAt: null },
     stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },
     replay: { armed: false, markIn: null, markOut: null, clips: [] },
     toasts: s.toasts,
@@ -697,6 +762,7 @@ export function resetToDemoProject(): void {
 let mediaRecorder: MediaRecorder | null = null;
 let recordChunks: Blob[] = [];
 let recordStartedAt = 0;
+let recordPausedAt: number | null = null;
 let recordStream: MediaStream | null = null;
 let recordMime = 'video/webm';
 let recordProjectName = 'recording';
@@ -731,9 +797,10 @@ export function startRecording(): void {
     const tracks = [...videoStream.getVideoTracks(), ...(audioStream?.getAudioTracks() ?? [])];
     const mixed = new MediaStream(tracks);
     const mime = pickRecorderMime();
+    const encoding = resolveEncoding(state.project.settings);
     let recorder: MediaRecorder;
     const options: MediaRecorderOptions = {
-      videoBitsPerSecond: state.project.settings.width >= 1920 ? 10_000_000 : 6_000_000,
+      videoBitsPerSecond: encoding.recordBitrateKbps * 1000,
       audioBitsPerSecond: 128_000,
     };
     if (mime) options.mimeType = mime;
@@ -746,6 +813,7 @@ export function startRecording(): void {
     recordStream = mixed;
     recordChunks = [];
     recordStartedAt = Date.now();
+    recordPausedAt = null;
     recordMime = recorder.mimeType || mime || 'video/webm';
     recordProjectName = state.project.name || 'recording';
 
@@ -758,7 +826,7 @@ export function startRecording(): void {
     };
     recorder.onstop = () => finalizeRecording(true);
     recorder.start(1000);
-    useStudio.getState().setRecord({ status: 'recording', startedAt: recordStartedAt });
+    useStudio.getState().setRecord({ status: 'recording', startedAt: recordStartedAt, paused: false, pausedAt: null });
     toast('Recording started — Program video and the master mix are being captured.', 'success');
   } catch (err) {
     cleanupRecordStream();
@@ -785,10 +853,12 @@ function finalizeRecording(save: boolean): void {
   const mime = recordMime;
   const startedAt = recordStartedAt;
   const projectName = recordProjectName;
+  const activeEnd = recordPausedAt ?? Date.now();
   mediaRecorder = null;
   recordChunks = [];
+  recordPausedAt = null;
   cleanupRecordStream();
-  useStudio.getState().setRecord({ status: 'idle', startedAt: null });
+  useStudio.getState().setRecord({ status: 'idle', startedAt: null, paused: false, pausedAt: null });
   if (!save || chunks.length === 0) {
     if (save) toast('Recording produced no data.', 'warn');
     return;
@@ -798,7 +868,7 @@ function finalizeRecording(save: boolean): void {
     toast('Recording produced an empty file.', 'warn');
     return;
   }
-  const duration = Math.max(0.1, (Date.now() - startedAt) / 1000);
+  const duration = Math.max(0.1, (activeEnd - startedAt) / 1000);
   const extension = mime.includes('mp4') ? 'mp4' : 'webm';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const name = `${safeFileName(projectName)}-${stamp}.${extension}`;
@@ -830,6 +900,49 @@ export function stopRecording(): void {
   } else {
     finalizeRecording(false);
   }
+}
+
+/** Pauses the active recording without closing the file. */
+export function pauseRecording(): void {
+  const recorder = mediaRecorder;
+  if (!recorder || recorder.state !== 'recording') return;
+  try {
+    recorder.pause();
+  } catch {
+    toast('Could not pause the recording.', 'error');
+    return;
+  }
+  const pausedAt = Date.now();
+  recordPausedAt = pausedAt;
+  useStudio.getState().setRecord({ paused: true, pausedAt });
+  toast('Recording paused. Resume from the footer or Recordings when ready.', 'info');
+}
+
+/** Resumes a paused recording into the same file. */
+export function resumeRecording(): void {
+  const recorder = mediaRecorder;
+  if (!recorder || recorder.state !== 'paused') return;
+  const state = useStudio.getState().record;
+  try {
+    recorder.resume();
+  } catch {
+    toast('Could not resume the recording.', 'error');
+    return;
+  }
+  const now = Date.now();
+  const pausedAt = state.pausedAt ?? recordPausedAt ?? now;
+  // Shift the start time so the timer and clip duration leave out time spent paused.
+  recordStartedAt += Math.max(0, now - pausedAt);
+  recordPausedAt = null;
+  useStudio.getState().setRecord({ startedAt: recordStartedAt, paused: false, pausedAt: null });
+  toast('Recording resumed.', 'info');
+}
+
+export function toggleRecordingPause(): void {
+  const state = useStudio.getState().record;
+  if (state.status !== 'recording') return;
+  if (state.paused) resumeRecording();
+  else pauseRecording();
 }
 
 export function toggleRecording(): void {
@@ -1148,6 +1261,21 @@ export async function startStream(endpoint: string, token: string): Promise<void
     resourceUrl = null;
     streamTracks = new MediaStream(tracks);
     tracks.forEach((track) => pc.addTrack(track, streamTracks!));
+    const streamCap = resolveEncoding(state.project.settings).streamMaxBitrateKbps;
+    if (streamCap > 0) {
+      const videoSender = pc.getSenders().find((sender) => sender.track?.kind === 'video');
+      if (videoSender) {
+        try {
+          const params = videoSender.getParameters();
+          if (params.encodings.length > 0) {
+            params.encodings[0].maxBitrate = streamCap * 1000;
+            await videoSender.setParameters(params);
+          }
+        } catch {
+          // Some browsers refuse bitrate limits; keep the stream running with their default.
+        }
+      }
+    }
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);

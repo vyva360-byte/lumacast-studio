@@ -1,5 +1,6 @@
-import { cloneChannelAudio, normalizeAudioBuses, normalizeChannelAudio } from './audio';
+import { cloneChannelAudio, isDefaultMasterLimiter, normalizeAudioBuses, normalizeChannelAudio, normalizeMasterLimiter } from './audio';
 import { LAYER_PRESETS, TRANSITION_LABELS } from './constants';
+import { isDefaultEncoding, normalizeEncoding } from './encoding';
 import { normalizeOutput2 } from './outputs';
 import { clamp, presetBox, uid } from './utils';
 import { makeDefaultTitle } from '../state/seed';
@@ -19,10 +20,10 @@ import type {
   TransitionType,
 } from '../types';
 
-const INPUT_TYPES: InputType[] = ['camera', 'screen', 'video', 'image', 'audio', 'color', 'title', 'scene', 'replay', 'demo'];
+const INPUT_TYPES: InputType[] = ['camera', 'screen', 'video', 'image', 'audio', 'mic', 'color', 'title', 'scene', 'replay', 'demo'];
 const TITLE_KINDS: TitleKind[] = ['lower', 'score', 'ticker', 'ident'];
 const DEMO_KINDS: DemoKind[] = ['wide', 'skyline', 'guest', 'virtual', 'bars', 'countdown', 'pad'];
-const LIVE_ONLY_TYPES: InputType[] = ['camera', 'screen', 'replay'];
+const LIVE_ONLY_TYPES: InputType[] = ['camera', 'screen', 'mic', 'replay'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -62,18 +63,26 @@ function normalizeSettings(raw: unknown): ProjectSettings {
   const s = isRecord(raw) ? raw : {};
   const width = clamp(Number(s.width) || 1280, 640, 3840);
   const height = clamp(Number(s.height) || 720, 360, 2160);
+  const cleanWidth = Math.round(width / 2) * 2;
+  const cleanHeight = Math.round(height / 2) * 2;
   const rawTransition = s.transitionDurationMs ?? s.transitionMs;
   const audioBuses = normalizeAudioBuses(s.audioBuses);
   const output2 = normalizeOutput2(s.output2);
+  const rawLimiter = normalizeMasterLimiter(s.masterLimiter);
+  const masterLimiter = isDefaultMasterLimiter(rawLimiter) ? undefined : rawLimiter;
+  const rawEncoding = normalizeEncoding(s.encoding, cleanWidth, cleanHeight);
+  const encoding = isDefaultEncoding(rawEncoding, cleanWidth, cleanHeight) ? undefined : rawEncoding;
   return {
-    width: Math.round(width / 2) * 2,
-    height: Math.round(height / 2) * 2,
+    width: cleanWidth,
+    height: cleanHeight,
     fps: clamp(Math.round(Number(s.fps) || 30), 24, 60),
     transitionDurationMs: clamp(Math.round(Number(rawTransition) || 700), 100, 4000),
     masterVolume: clamp(typeof s.masterVolume === 'number' ? s.masterVolume : 0.82),
     autoFollow: Boolean(s.autoFollow),
     ...(audioBuses ? { audioBuses } : {}),
     ...(output2 ? { output2 } : {}),
+    ...(masterLimiter ? { masterLimiter } : {}),
+    ...(encoding ? { encoding } : {}),
   };
 }
 
@@ -214,6 +223,7 @@ function normalizeInput(raw: unknown): InputDef | null {
   if (type === 'video') {
     input.loop = typeof raw.loop === 'boolean' ? raw.loop : true;
     input.playbackRate = Number.isFinite(Number(raw.playbackRate)) ? clamp(Number(raw.playbackRate), 0.25, 2) : 1;
+    if (typeof raw.restartOnTake === 'boolean') input.restartOnTake = raw.restartOnTake;
   }
   const title = normalizeTitle(raw.title, type);
   if (title) input.title = title;
@@ -236,8 +246,10 @@ export function cleanProjectReferences(project: Project): Project {
   const valid = new Set(project.inputs.map((i) => i.id));
   const visual = (id: string | null): string | null => (id && valid.has(id) ? id : null);
   const fallbackVisual = (exclude?: string | null): string | null =>
-    project.inputs.find((i) => i.id !== exclude && i.type !== 'title' && i.type !== 'audio' && i.type !== 'replay')?.id ??
-    project.inputs.find((i) => i.id !== exclude && i.type !== 'audio')?.id ??
+    project.inputs.find(
+      (i) => i.id !== exclude && i.type !== 'title' && i.type !== 'audio' && i.type !== 'mic' && i.type !== 'replay',
+    )?.id ??
+    project.inputs.find((i) => i.id !== exclude && i.type !== 'audio' && i.type !== 'mic')?.id ??
     project.inputs.find((i) => i.id !== exclude)?.id ??
     null;
 
@@ -280,6 +292,16 @@ export function cleanProjectReferences(project: Project): Project {
   };
 }
 
+/** Drops optional limiter and bitrate fields that match defaults so saved files stay small. */
+function compactOptionalSettings(settings: ProjectSettings): ProjectSettings {
+  const next: ProjectSettings = { ...settings };
+  if (isDefaultMasterLimiter(settings.masterLimiter)) delete next.masterLimiter;
+  else if (settings.masterLimiter) next.masterLimiter = { ...settings.masterLimiter };
+  if (isDefaultEncoding(settings.encoding, settings.width, settings.height)) delete next.encoding;
+  else if (settings.encoding) next.encoding = { ...settings.encoding };
+  return next;
+}
+
 /** Removes runtime-only fields and unsavable live sources while keeping the internal project shape. */
 export function cleanProjectForSave(project: Project): Project {
   const inputs: InputDef[] = [];
@@ -310,10 +332,11 @@ export function cleanProjectForSave(project: Project): Project {
     if (input.type === 'video') {
       copy.loop = input.loop !== false;
       copy.playbackRate = clamp(input.playbackRate ?? 1, 0.25, 2);
+      if (input.restartOnTake) copy.restartOnTake = true;
     }
     inputs.push(copy);
   }
-  return cleanProjectReferences({ ...project, inputs });
+  return cleanProjectReferences({ ...project, inputs, settings: compactOptionalSettings(project.settings) });
 }
 
 // ------------------------------------------------- interchange with earlier builds
@@ -453,6 +476,7 @@ function toEarlierInput(input: InputDef, now: number): Record<string, unknown> {
   if (input.type === 'video') {
     out.loop = input.loop !== false;
     out.playbackRate = clamp(input.playbackRate ?? 1, 0.25, 2);
+    if (input.restartOnTake) out.restartOnTake = true;
   }
   return out;
 }
@@ -494,6 +518,8 @@ function toInterchangeProject(project: Project): Record<string, unknown> {
       autoFollow: clean.settings.autoFollow,
       ...(clean.settings.audioBuses ? { audioBuses: { ...clean.settings.audioBuses } } : {}),
       ...(clean.settings.output2 ? { output2: { ...clean.settings.output2 } } : {}),
+      ...(clean.settings.masterLimiter ? { masterLimiter: { ...clean.settings.masterLimiter } } : {}),
+      ...(clean.settings.encoding ? { encoding: { ...clean.settings.encoding } } : {}),
     },
     // Fields below are kept for lossless round trips in this version. Earlier builds ignore them.
     transitionType: toEarlierTransition(clean.transitionType),

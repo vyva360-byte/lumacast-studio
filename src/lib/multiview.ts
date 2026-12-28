@@ -75,3 +75,22 @@ export function multiviewRects(cols: number, rows: number, width: number, height
   }
   return rects;
 }
+
+export interface MultiviewMeterRects {
+  left: MultiviewRect;
+  right: MultiviewRect;
+}
+
+/** Places two slim stereo level bars in the bottom-right corner of a multiview cell. */
+export function multiviewMeterRects(rect: MultiviewRect): MultiviewMeterRects {
+  const barW = Math.max(3, Math.round(rect.w * 0.011));
+  const gap = Math.max(2, Math.round(barW * 0.6));
+  const height = Math.min(28, Math.max(12, rect.h * 0.12));
+  const margin = Math.max(8, Math.min(14, rect.w * 0.03));
+  const x = rect.x + rect.w - margin - barW * 2 - gap;
+  const y = rect.y + rect.h - margin - height;
+  return {
+    left: { x, y, w: barW, h: height },
+    right: { x: x + barW + gap, y, w: barW, h: height },
+  };
+}

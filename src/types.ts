@@ -19,6 +19,7 @@ export type InputType =
   | 'video'
   | 'image'
   | 'audio'
+  | 'mic'
   | 'color'
   | 'title'
   | 'scene'
@@ -138,6 +139,19 @@ export interface Output2Settings {
   inputId?: string | null;
 }
 
+export interface MasterLimiterSettings {
+  enabled: boolean;
+  /** Limiter threshold in dB. Range -36 to 0. */
+  threshold: number;
+}
+
+export interface EncodingSettings {
+  /** Recording video bitrate in kbps. Range 2000 to 20000. */
+  recordBitrateKbps: number;
+  /** WHIP video bitrate cap in kbps. 0 means no cap. */
+  streamMaxBitrateKbps: number;
+}
+
 export interface InputDef {
   id: string;
   type: InputType;
@@ -165,6 +179,8 @@ export interface InputDef {
   loop?: boolean;
   /** Video files only. 0.25 to 2. Defaults to 1. */
   playbackRate?: number;
+  /** Video files only. Start from the beginning when the clip goes on Program. */
+  restartOnTake?: boolean;
   /** Optional channel processing, bus sends and gain trim. Missing means defaults. */
   audio?: ChannelAudio;
 }
@@ -180,6 +196,10 @@ export interface ProjectSettings {
   audioBuses?: AudioBusSettings;
   /** Optional source for the extra Output 2 window. Missing means Program. */
   output2?: Output2Settings;
+  /** Optional limiter on Master before Record, Stream and the Master headphone cue. */
+  masterLimiter?: MasterLimiterSettings;
+  /** Optional recording and stream video bitrate settings. */
+  encoding?: EncodingSettings;
 }
 
 export interface Project {
@@ -245,6 +265,8 @@ export interface ReplayClip extends ReplayClipMeta {
 export interface RecordState {
   status: 'idle' | 'recording';
   startedAt: number | null;
+  paused: boolean;
+  pausedAt: number | null;
 }
 
 export interface StreamState {

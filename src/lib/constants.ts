@@ -2,7 +2,7 @@ import type { Box, DeckFilter, InputDef, InputType, LayerPreset, TitleKind, Tran
 
 export const DECK_FILTERS: { id: DeckFilter; label: string; types: InputType[] | null }[] = [
   { id: 'all', label: 'All', types: null },
-  { id: 'live', label: 'Live', types: ['camera', 'screen', 'demo'] },
+  { id: 'live', label: 'Live', types: ['camera', 'screen', 'mic', 'demo'] },
   { id: 'media', label: 'Media', types: ['video', 'image', 'audio', 'replay'] },
   { id: 'graphics', label: 'Graphics', types: ['title', 'color'] },
   { id: 'scenes', label: 'Scenes', types: ['scene'] },
@@ -96,6 +96,7 @@ export const TYPE_LABELS: Record<InputType, string> = {
   video: 'Video',
   image: 'Image',
   audio: 'Audio',
+  mic: 'Microphone',
   color: 'Colour',
   title: 'Graphic',
   scene: 'Scene',

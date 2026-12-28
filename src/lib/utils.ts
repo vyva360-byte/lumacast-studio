@@ -39,6 +39,16 @@ export function formatClock(totalSeconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+/** Formats a media position as m:ss.t for clip transport readouts. */
+export function formatMediaTime(totalSeconds: number): string {
+  const value = Number.isFinite(totalSeconds) && totalSeconds > 0 ? totalSeconds : 0;
+  const tenths = Math.floor((value - Math.floor(value)) * 10 + 1e-6);
+  const s = Math.floor(value);
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${m}:${String(sec).padStart(2, '0')}.${Math.min(9, Math.max(0, tenths))}`;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;

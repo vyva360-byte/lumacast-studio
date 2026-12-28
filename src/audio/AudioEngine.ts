@@ -5,6 +5,7 @@ import {
   gateEnvelope,
   resolveAudioBuses,
   resolveChannelAudio,
+  resolveMasterLimiter,
   rmsToDb,
 } from '../lib/audio';
 import { collectOnAirIds } from '../lib/utils';
@@ -61,6 +62,9 @@ const GATE_STEP_EPSILON = 0.0001;
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+  private limiterActive = true;
+  private masterOut: GainNode | null = null;
   private busA: GainNode | null = null;
   private busB: GainNode | null = null;
   private headphone: GainNode | null = null;
@@ -112,13 +116,25 @@ export class AudioEngine {
     const ctx = new Ctor({ latencyHint: 'interactive' });
     this.ctx = ctx;
 
-    // Master feeds Record and Stream. Bus A and Bus B are alternate mixes. Headphone cue is
-    // the local listening output and selects one of the three buses.
+    // Master feeds Record and Stream through the optional limiter. Bus A and Bus B are alternate
+    // mixes. Headphone cue is the local listening output and selects one of the three buses.
     const master = this.makeStereoGain(ctx, 0.82);
     this.master = master;
-    this.masterMeter = this.makeStereoMeter(ctx, master);
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = 0;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 1;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.1;
+    this.limiter = limiter;
+    const masterOut = this.makeStereoGain(ctx, 1);
+    this.masterOut = masterOut;
+    master.connect(limiter);
+    limiter.connect(masterOut);
+    this.limiterActive = true;
+    this.masterMeter = this.makeStereoMeter(ctx, masterOut);
     this.mediaDest = ctx.createMediaStreamDestination();
-    master.connect(this.mediaDest);
+    masterOut.connect(this.mediaDest);
 
     this.busA = this.makeStereoGain(ctx, 0.82);
     this.busAMeter = this.makeStereoMeter(ctx, this.busA);
@@ -178,7 +194,7 @@ export class AudioEngine {
   private updateCue(cue: HeadphoneCue): void {
     const ctx = this.ctx;
     if (!ctx || !this.headphone) return;
-    const next = cue === 'a' ? this.busA : cue === 'b' ? this.busB : this.master;
+    const next = cue === 'a' ? this.busA : cue === 'b' ? this.busB : this.masterOut;
     if (!next) return;
     if (this.cue === cue && this.cueNode === next) return;
     if (this.cueNode) {
@@ -457,6 +473,7 @@ export class AudioEngine {
     const now = ctx.currentTime;
     const project = state.project;
     master.gain.setTargetAtTime(Math.max(TARGET_GAIN, project.settings.masterVolume), now, 0.025);
+    this.applyLimiter(now);
 
     const buses = resolveAudioBuses(project.settings);
     this.busA?.gain.setTargetAtTime(Math.max(TARGET_GAIN, buses.aVolume), now, 0.025);
@@ -479,6 +496,44 @@ export class AudioEngine {
         entry.fader.gain.setTargetAtTime(TARGET_GAIN, now, 0.03);
       }
     }
+  }
+
+  /** Bypasses or enables the Master limiter before the Master meter, Record, Stream and cue. */
+  private applyLimiter(now: number): void {
+    const limiter = this.limiter;
+    const master = this.master;
+    const masterOut = this.masterOut;
+    const state = this.lastState;
+    if (!limiter || !master || !masterOut || !state) return;
+    const cfg = resolveMasterLimiter(state.project.settings);
+    if (cfg.enabled !== this.limiterActive) {
+      // Hard bypass: Master feeds the output directly when the limiter is off.
+      try {
+        master.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+      if (cfg.enabled) master.connect(limiter);
+      else master.connect(masterOut);
+      this.limiterActive = cfg.enabled;
+    }
+    if (cfg.enabled) {
+      limiter.threshold.setTargetAtTime(cfg.threshold, now, 0.02);
+      limiter.knee.setTargetAtTime(0, now, 0.02);
+      limiter.ratio.setTargetAtTime(20, now, 0.02);
+    } else {
+      // Neutral settings while bypassed so the next enable starts clean.
+      limiter.threshold.setTargetAtTime(0, now, 0.02);
+      limiter.knee.setTargetAtTime(0, now, 0.02);
+      limiter.ratio.setTargetAtTime(1, now, 0.02);
+    }
+  }
+
+  /** Current gain reduction of the Master limiter in dB (0 or negative). */
+  getLimiterReduction(): number {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.limiter || !this.limiterActive) return 0;
+    const reduction = this.limiter.reduction;
+    return Number.isFinite(reduction) ? reduction : 0;
   }
 
   /** Applies one channel's trim, EQ, dynamics, routing and fader gain to its Web Audio nodes. */

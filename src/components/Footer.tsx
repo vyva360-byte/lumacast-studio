@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Cast, Keyboard, LayoutGrid, ListVideo, LoaderCircle, Plus, Tv, Wifi } from 'lucide-react';
+import { Cast, Keyboard, LayoutGrid, ListVideo, LoaderCircle, Pause, Play, Plus, Tv, Wifi } from 'lucide-react';
 import { openOutput2Window } from '../lib/popouts';
-import { toggleRecording } from '../state/actions';
+import { toggleRecording, toggleRecordingPause } from '../state/actions';
 import { useStudio } from '../state/store';
 import { LiveTimer } from './ui';
 
@@ -26,13 +26,14 @@ export function Footer() {
   const clock = useClock();
 
   const recording = record.status === 'recording';
+  const recPaused = recording && record.paused;
   const live = stream.status === 'live';
   const connecting = stream.status === 'connecting';
 
   let statusLabel = 'READY';
   let statusClass = 'is-ready';
   if (recording) {
-    statusLabel = 'RECORDING';
+    statusLabel = recPaused ? 'PAUSED' : 'RECORDING';
     statusClass = 'is-recording';
   } else if (live) {
     statusLabel = 'ON AIR';
@@ -64,13 +65,25 @@ export function Footer() {
             <span className="rec-dot" />
             {recording ? (
               <>
-                <LiveTimer startedAt={record.startedAt} />
+                <LiveTimer startedAt={record.startedAt} pausedAt={recPaused ? record.pausedAt : null} />
                 <span>Stop</span>
               </>
             ) : (
               <span>Record</span>
             )}
           </button>
+          {recording && (
+            <button
+              type="button"
+              className="rec-pause"
+              onClick={toggleRecordingPause}
+              title={recPaused ? 'Resume recording' : 'Pause recording'}
+              aria-label={recPaused ? 'Resume recording' : 'Pause recording'}
+              aria-pressed={recPaused}
+            >
+              {recPaused ? <Play size={14} /> : <Pause size={14} />}
+            </button>
+          )}
           <button
             type="button"
             className="rec-caret"

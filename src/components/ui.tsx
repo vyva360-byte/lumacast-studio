@@ -50,13 +50,14 @@ export function StereoMeter({
   );
 }
 
-export function LiveTimer({ startedAt }: { startedAt: number | null }) {
+export function LiveTimer({ startedAt, pausedAt }: { startedAt: number | null; pausedAt?: number | null }) {
   const [, setTick] = useState(0);
   useEffect(() => {
-    const id = window.setInterval(() => setTick((value) => value + 1), 500);
+    const id = window.setInterval(() => setTick((value) => value + 1), 250);
     return () => window.clearInterval(id);
   }, []);
-  const seconds = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+  const end = pausedAt ?? Date.now();
+  const seconds = startedAt ? (end - startedAt) / 1000 : 0;
   return <span className="tabular">{formatClock(seconds)}</span>;
 }
 

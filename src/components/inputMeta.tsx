@@ -1,4 +1,4 @@
-import { Camera, Film, Image as ImageIcon, Layers, Monitor, Music, Palette, Radio, Repeat, Type } from 'lucide-react';
+import { Camera, Film, Image as ImageIcon, Layers, Mic, Monitor, Music, Palette, Radio, Repeat, Type } from 'lucide-react';
 import type { InputDef, InputType } from '../types';
 
 export function TypeIcon({ input, size = 14 }: { input: Pick<InputDef, 'type' | 'demoKind'>; size?: number }) {
@@ -13,6 +13,8 @@ export function TypeIcon({ input, size = 14 }: { input: Pick<InputDef, 'type' | 
       return <ImageIcon size={size} />;
     case 'audio':
       return <Music size={size} />;
+    case 'mic':
+      return <Mic size={size} />;
     case 'color':
       return <Palette size={size} />;
     case 'title':
@@ -37,6 +39,8 @@ export function typeAccent(type: InputType): string {
       return '#6fe3c1';
     case 'audio':
       return '#f5b95c';
+    case 'mic':
+      return '#ff9f6b';
     case 'color':
       return '#bf9cff';
     case 'title':
@@ -65,6 +69,7 @@ export function typeLabel(input: Pick<InputDef, 'type' | 'demoKind'>): string {
     video: 'Video file',
     image: 'Image',
     audio: 'Audio',
+    mic: 'Microphone',
     color: 'Solid colour',
     title: 'Graphic',
     scene: 'Scene',

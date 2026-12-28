@@ -1,10 +1,17 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Headphones, Music, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
-import { hasChannelProcessing, resolveAudioBuses, resolveChannelAudio } from '../lib/audio';
+import { audioEngine } from '../audio/AudioEngine';
+import {
+  defaultMasterLimiter,
+  hasChannelProcessing,
+  resolveAudioBuses,
+  resolveChannelAudio,
+  resolveMasterLimiter,
+} from '../lib/audio';
 import { collectOnAirIds } from '../lib/utils';
 import { pickFiles, updateInput } from '../state/actions';
 import { useStudio } from '../state/store';
-import type { AudioBusSettings, HeadphoneCue, InputDef, Project } from '../types';
+import type { AudioBusSettings, HeadphoneCue, InputDef, MasterLimiterSettings, Project } from '../types';
 import { ChannelProcessing } from './ChannelFxPanel';
 import { TypeIcon, typeAccent, typeLabel } from './inputMeta';
 import { StereoMeter, Toggle } from './ui';
@@ -139,6 +146,62 @@ function BusCard({
   );
 }
 
+function MasterLimiterControl() {
+  const settings = useStudio((s) => s.project.settings);
+  const setSettings = useStudio((s) => s.setSettings);
+  const limiter = resolveMasterLimiter(settings);
+  const [reduction, setReduction] = useState(0);
+
+  useEffect(() => {
+    let raf = 0;
+    let last = 0;
+    const tick = (ts: number) => {
+      raf = requestAnimationFrame(tick);
+      if (ts - last < 80) return;
+      last = ts;
+      const next = Math.round(audioEngine.getLimiterReduction() * 10) / 10;
+      setReduction((prev) => (prev === next ? prev : next));
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const apply = (patch: Partial<MasterLimiterSettings>) => {
+    const next = { ...limiter, ...patch };
+    const defaults = defaultMasterLimiter();
+    const isDefault = !next.enabled && next.threshold === defaults.threshold;
+    setSettings({ masterLimiter: isDefault ? undefined : next });
+  };
+
+  const reducing = reduction < -0.05;
+  const pct = ((limiter.threshold + 36) / 36) * 100;
+  return (
+    <div className={`master-limiter ${limiter.enabled ? 'is-on' : ''}`}>
+      <div className="limiter-head">
+        <span className="limiter-title">LIMITER</span>
+        <span className={`limiter-gr mono ${reducing ? 'is-active' : ''}`} aria-label="Limiter gain reduction">
+          GR {reducing ? `${reduction.toFixed(1)} dB` : '0.0 dB'}
+        </span>
+        <Toggle checked={limiter.enabled} onChange={(enabled) => apply({ enabled })} label="Master limiter" />
+      </div>
+      <div className="master-fader-row limiter-row">
+        <input
+          type="range"
+          className="fader"
+          min={-36}
+          max={0}
+          step={1}
+          value={limiter.threshold}
+          onChange={(event) => apply({ threshold: Number(event.target.value) })}
+          aria-label="Limiter threshold"
+          style={{ '--val': `${pct}%` } as CSSProperties}
+        />
+        <span className="fader-value mono">{Math.round(limiter.threshold)} dB</span>
+      </div>
+    </div>
+  );
+}
+
 export function AudioMixer() {
   const project = useStudio((s) => s.project);
   const settings = project.settings;
@@ -175,6 +238,7 @@ export function AudioMixer() {
           />
           <span className="fader-value mono">{Math.round(settings.masterVolume * 100)}%</span>
         </div>
+        <MasterLimiterControl />
       </div>
 
       <div className="mixer-buses">
@@ -265,9 +329,9 @@ export function AudioMixer() {
 
       <p className="pane-footnote">
         Faders set each source&apos;s level on the buses it sends to. Use the sliders button on a channel strip for gain trim, 3-band EQ,
-        compressor, noise gate and Master / Bus A / Bus B sends. Master feeds Record and Stream. The headphone cue plays through this
-        computer&apos;s local output and can listen to Master, Bus A or Bus B. Follow Program gates non-on-air channels on every bus, and Solo
-        mutes the other channels on every bus.
+        compressor, noise gate and Master / Bus A / Bus B sends. The Master limiter protects Record, Stream and the Master cue. The headphone cue
+        plays through this computer&apos;s local output and can listen to Master, Bus A or Bus B. Follow Program gates non-on-air channels on every
+        bus, and Solo mutes the other channels on every bus.
       </p>
     </div>
   );

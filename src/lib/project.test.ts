@@ -34,6 +34,7 @@ describe('project file round trip', () => {
       { id: 'cam', type: 'camera', name: 'Camera', hasAudio: true, volume: 1, muted: false },
       { id: 'scr', type: 'screen', name: 'Screen', hasAudio: false, volume: 1, muted: false },
       { id: 'rep', type: 'replay', name: 'Replay 01', hasAudio: false, volume: 1, muted: false },
+      { id: 'mic', type: 'mic', name: 'Studio Mic', hasAudio: true, volume: 1, muted: false },
       { id: 'img-missing', type: 'image', name: 'Local image', hasAudio: false, volume: 1, muted: false },
       { id: 'img-saved', type: 'image', name: 'Saved image', assetId: 'asset-1', hasAudio: false, volume: 1, muted: false },
       { id: 'color', type: 'color', name: 'Colour', color: '#112233', hasAudio: false, volume: 1, muted: false },
@@ -443,6 +444,137 @@ describe('optional Release 1.1 audio, bus and Output 2 fields', () => {
     const raw = JSON.parse(serializeProject(createSeedProject()));
     raw.project.settings.output2 = { source: 'input', inputId: 'missing-input' };
     expect(parseProjectFile(JSON.stringify(raw)).settings.output2).toEqual({ source: 'program' });
+  });
+});
+
+describe('optional clip transport, Master limiter, bitrate and microphone fields', () => {
+  it('omits the new fields from saved files when nothing changed', () => {
+    const seed = createSeedProject();
+    const video: InputDef = {
+      id: 'video-plain', type: 'video', name: 'Plain Clip', hasAudio: true, volume: 0.8, muted: false,
+      assetId: 'asset-plain', loop: false, playbackRate: 1, restartOnTake: false,
+    };
+    const raw = serializeProject(projectWith([...seed.inputs, video]));
+    const file = JSON.parse(raw);
+    expect(file.project.settings.masterLimiter).toBeUndefined();
+    expect(file.project.settings.encoding).toBeUndefined();
+    const savedVideo = file.project.inputs.find((input: { id: string }) => input.id === 'video-plain');
+    expect(savedVideo).toBeTruthy();
+    expect('restartOnTake' in savedVideo).toBe(false);
+
+    const reopened = parseProjectFile(raw);
+    expect(reopened.settings.masterLimiter).toBeUndefined();
+    expect(reopened.settings.encoding).toBeUndefined();
+    expect(reopened.inputs.find((input) => input.id === 'video-plain')?.restartOnTake).toBeUndefined();
+  });
+
+  it('keeps Restart on take, Master limiter and bitrate settings through save and open', () => {
+    const seed = createSeedProject();
+    const video: InputDef = {
+      id: 'video-rich', type: 'video', name: 'Take Clip', hasAudio: true, volume: 0.8, muted: false,
+      assetId: 'asset-rich', loop: true, playbackRate: 1.25, restartOnTake: true,
+    };
+    const project = projectWith([...seed.inputs, video], {
+      settings: {
+        ...seed.settings,
+        masterLimiter: { enabled: true, threshold: -12 },
+        encoding: { recordBitrateKbps: 8000, streamMaxBitrateKbps: 6000 },
+      },
+    });
+
+    const raw = serializeProject(project);
+    const file = JSON.parse(raw);
+    expect(file.format).toBe('lumacast');
+    expect(file.version).toBe(1);
+    expect(file.project.settings.masterLimiter).toEqual({ enabled: true, threshold: -12 });
+    expect(file.project.settings.encoding).toEqual({ recordBitrateKbps: 8000, streamMaxBitrateKbps: 6000 });
+    expect(file.project.inputs.find((input: { id: string }) => input.id === 'video-rich').restartOnTake).toBe(true);
+    // Earlier-build fields stay in place beside the new ones.
+    expect(file.project.settings.transitionMs).toBe(700);
+    expect(file.project.settings.width).toBe(1280);
+
+    const reopened = parseProjectFile(raw);
+    expect(reopened.inputs.find((input) => input.id === 'video-rich')).toMatchObject({
+      loop: true, playbackRate: 1.25, restartOnTake: true, assetId: 'asset-rich',
+    });
+    expect(reopened.inputs.find((input) => input.id === 'title-lower')?.restartOnTake).toBeUndefined();
+    expect(reopened.settings.masterLimiter).toEqual({ enabled: true, threshold: -12 });
+    expect(reopened.settings.encoding).toEqual({ recordBitrateKbps: 8000, streamMaxBitrateKbps: 6000 });
+  });
+
+  it('clamps hand-edited limiter, bitrate and Restart on take values on open', () => {
+    const raw = JSON.parse(serializeProject(createSeedProject()));
+    raw.project.settings.masterLimiter = { enabled: 'yes', threshold: -90 };
+    raw.project.settings.encoding = { recordBitrateKbps: 99999, streamMaxBitrateKbps: 7600 };
+    raw.project.inputs.push({ id: 'video-hand', type: 'video', name: 'Hand Clip', assetId: 'asset-hand', hasAudio: true, restartOnTake: 'yes' });
+    raw.project.inputs.push({ id: 'video-hand-on', type: 'video', name: 'Hand Clip On', assetId: 'asset-hand-2', hasAudio: true, restartOnTake: true });
+    const project = parseProjectFile(JSON.stringify(raw));
+    expect(project.settings.masterLimiter).toEqual({ enabled: false, threshold: -36 });
+    expect(project.settings.encoding).toEqual({ recordBitrateKbps: 20000, streamMaxBitrateKbps: 8000 });
+    expect(project.inputs.find((input) => input.id === 'video-hand')?.restartOnTake).toBeUndefined();
+    expect(project.inputs.find((input) => input.id === 'video-hand-on')?.restartOnTake).toBe(true);
+  });
+
+  it('omits explicit default limiter and bitrate values on open and save, and uses 1080p defaults for partial data', () => {
+    const raw = JSON.parse(serializeProject(createSeedProject()));
+    raw.project.settings.width = 1920;
+    raw.project.settings.height = 1080;
+    raw.project.settings.masterLimiter = { enabled: false, threshold: -6 };
+    raw.project.settings.encoding = { recordBitrateKbps: 10000, streamMaxBitrateKbps: 0 };
+    const project = parseProjectFile(JSON.stringify(raw));
+    expect(project.settings.width).toBe(1920);
+    expect(project.settings.height).toBe(1080);
+    expect(project.settings.masterLimiter).toBeUndefined();
+    expect(project.settings.encoding).toBeUndefined();
+    const saved = JSON.parse(serializeProject(project));
+    expect(saved.project.settings.masterLimiter).toBeUndefined();
+    expect(saved.project.settings.encoding).toBeUndefined();
+
+    const inMemory = {
+      ...createSeedProject(),
+      settings: {
+        ...createSeedProject().settings,
+        masterLimiter: { enabled: false, threshold: -6 },
+        encoding: { recordBitrateKbps: 6000, streamMaxBitrateKbps: 0 },
+      },
+    };
+    const inMemoryFile = JSON.parse(serializeProject(inMemory));
+    expect(inMemoryFile.project.settings.masterLimiter).toBeUndefined();
+    expect(inMemoryFile.project.settings.encoding).toBeUndefined();
+
+    const partial = JSON.parse(serializeProject(createSeedProject()));
+    partial.project.settings.width = 1920;
+    partial.project.settings.height = 1080;
+    partial.project.settings.encoding = { streamMaxBitrateKbps: 6000 };
+    const partialProject = parseProjectFile(JSON.stringify(partial));
+    expect(partialProject.settings.encoding).toEqual({ recordBitrateKbps: 10000, streamMaxBitrateKbps: 6000 });
+  });
+
+  it('opens an earlier-main file that has none of the new fields', () => {
+    const earlier = {
+      format: 'lumacast',
+      version: 1,
+      project: {
+        name: 'Earlier Transport',
+        inputs: [
+          { id: 'video-old', name: 'Old Clip', type: 'video', assetId: 'asset-old', volume: 0.8, muted: false, solo: false, hasAudio: true, loop: true, playbackRate: 1, createdAt: 1 },
+          { id: 'color-old', name: 'Old Slate', type: 'color', color: '#102030', volume: 0.8, muted: false, solo: false, hasAudio: false, createdAt: 1 },
+        ],
+        programId: 'video-old',
+        previewId: 'color-old',
+        settings: { width: 1280, height: 720, fps: 30, transitionMs: 700, masterVolume: 0.8, autoFollow: false },
+      },
+    };
+    const project = parseProjectFile(JSON.stringify(earlier));
+    expect(project.inputs.find((input) => input.id === 'video-old')).toMatchObject({ assetId: 'asset-old', loop: true, playbackRate: 1 });
+    expect(project.inputs[0].restartOnTake).toBeUndefined();
+    expect(project.settings.masterLimiter).toBeUndefined();
+    expect(project.settings.encoding).toBeUndefined();
+    const file = JSON.parse(serializeProject(project));
+    expect(file.project.inputs.every((input: { type: string }) => EARLIER_INPUT_TYPES.includes(input.type))).toBe(true);
+    expect(file.project.inputs.some((input: Record<string, unknown>) => 'restartOnTake' in input)).toBe(false);
+    expect(file.project.settings.masterLimiter).toBeUndefined();
+    expect(file.project.settings.encoding).toBeUndefined();
   });
 });
 

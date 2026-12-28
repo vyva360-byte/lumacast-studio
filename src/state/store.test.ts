@@ -224,6 +224,28 @@ describe('Release 1.1 mixer, Output 2 and multiview state', () => {
     expect(useStudio.getState().multiviewOpen).toBe(false);
   });
 
+  it('undoes Master limiter, bitrate and Restart on take edits', () => {
+    const store = useStudio.getState();
+    const clip: InputDef = {
+      id: 'video-undo', type: 'video', name: 'Undo Clip', hasAudio: true, volume: 1, muted: false,
+      assetId: 'asset-undo', loop: false, playbackRate: 1,
+    };
+    store.addInput(clip);
+    store.setSettings({ masterLimiter: { enabled: true, threshold: -12 }, encoding: { recordBitrateKbps: 8000, streamMaxBitrateKbps: 6000 } });
+    store.updateInput(clip.id, { restartOnTake: true });
+    expect(useStudio.getState().past).toHaveLength(3);
+    expect(useStudio.getState().project.inputs.find((input) => input.id === clip.id)?.restartOnTake).toBe(true);
+
+    useStudio.getState().undo();
+    expect(useStudio.getState().project.inputs.find((input) => input.id === clip.id)?.restartOnTake).toBeUndefined();
+    useStudio.getState().undo();
+    expect(useStudio.getState().project.settings.masterLimiter).toBeUndefined();
+    expect(useStudio.getState().project.settings.encoding).toBeUndefined();
+    useStudio.getState().redo();
+    expect(useStudio.getState().project.settings.masterLimiter).toEqual({ enabled: true, threshold: -12 });
+    expect(useStudio.getState().project.settings.encoding).toEqual({ recordBitrateKbps: 8000, streamMaxBitrateKbps: 6000 });
+  });
+
   it('resets Output 2 to Program when its input is removed', () => {
     const store = useStudio.getState();
     store.setSettings({ output2: { source: 'input', inputId: 'demo-wide' } });

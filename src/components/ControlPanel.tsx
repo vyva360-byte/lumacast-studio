@@ -1,10 +1,11 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Copy,
   Eye,
   MoveHorizontal,
+  Pause,
   Play,
   Plus,
   RotateCcw,
@@ -27,7 +28,8 @@ import {
   TITLE_ACCENTS,
   TITLE_KIND_LABELS,
 } from '../lib/constants';
-import { presetBox } from '../lib/utils';
+import { getClipPlayback, restartClipPlayback, toggleClipPlayback, type ClipPlayback } from '../lib/media';
+import { formatMediaTime, presetBox } from '../lib/utils';
 import { makeDefaultTitle } from '../state/seed';
 import {
   assignInputToOverlay,
@@ -367,6 +369,46 @@ function DemoEditor({ input }: { input: InputDef }) {
   );
 }
 
+function ClipTransport({ input }: { input: InputDef }) {
+  const [playback, setPlayback] = useState<ClipPlayback | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      if (alive) setPlayback(getClipPlayback(input.id));
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 120);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [input.id]);
+
+  const paused = playback ? playback.paused : true;
+  const current = playback?.currentTime ?? 0;
+  const duration = playback?.duration ?? 0;
+  return (
+    <div className="clip-transport" role="group" aria-label={`Clip transport for ${input.name}`}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={() => toggleClipPlayback(input.id)}
+        aria-label={paused ? 'Play clip' : 'Pause clip'}
+      >
+        {paused ? <Play size={13} /> : <Pause size={13} />}
+        {paused ? 'Play' : 'Pause'}
+      </button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => restartClipPlayback(input.id)} aria-label="Restart clip">
+        <RotateCcw size={13} /> Restart
+      </button>
+      <span className="clip-time mono" data-current={current.toFixed(2)} data-duration={duration.toFixed(2)}>
+        {formatMediaTime(current)} / {formatMediaTime(duration)}
+      </span>
+    </div>
+  );
+}
+
 function MediaEditor({ input }: { input: InputDef }) {
   const fx: EffectsSettings = input.effects ?? { brightness: 100, contrast: 100, saturation: 100 };
   const patchFx = (next: Partial<EffectsSettings>) => {
@@ -424,6 +466,13 @@ function MediaEditor({ input }: { input: InputDef }) {
               </button>
             ))}
           </div>
+          <ClipTransport input={input} />
+          <ToggleRow
+            label="Restart on take"
+            description="Start this clip from the beginning when it goes on Program."
+            checked={Boolean(input.restartOnTake)}
+            onChange={(restartOnTake) => updateInput(input.id, { restartOnTake })}
+          />
         </PanelCard>
       )}
       {input.loading && <div className="callout">Loading media from the local asset store…</div>}
@@ -505,9 +554,10 @@ function MediaEditor({ input }: { input: InputDef }) {
 
 function AudioEditor({ input }: { input: InputDef }) {
   const isPad = input.demoKind === 'pad';
+  const isMic = input.type === 'mic';
   const setRightTab = useStudio((s) => s.setRightTab);
   return (
-    <PanelCard title="AUDIO LEVEL" badge={isPad ? 'SYNTH PAD' : 'MEDIA AUDIO'}>
+    <PanelCard title="AUDIO LEVEL" badge={isPad ? 'SYNTH PAD' : isMic ? 'LIVE MIC' : 'MEDIA AUDIO'}>
       <div className="audio-inline">
         <button
           type="button"
@@ -531,10 +581,16 @@ function AudioEditor({ input }: { input: InputDef }) {
         />
         <span className="fader-value mono">{Math.round(input.volume * 100)}%</span>
       </div>
+      {isMic && input.loadError && !input.loading && (
+        <div className="callout is-warn">This microphone needs to connect again. Remove the input and add it again.</div>
+      )}
+      {!isPad && !isMic && <ClipTransport input={input} />}
       <p className="hint-text">
         {isPad
           ? 'A warm Web Audio synth pad with slow filter movement. It starts muted — unmute it in the Mixer or here to hear it. Gain trim, EQ, compressor, gate and bus sends are in the Mixer channel strip.'
-          : 'Audio files loop continuously. Gain trim, 3-band EQ, compressor, gate and Master / Bus A / Bus B sends are in the Mixer channel strip.'}
+          : isMic
+            ? 'Live microphone capture on this device. Mute or set the level here. Gain trim, 3-band EQ, compressor, gate and Master / Bus A / Bus B sends are in the Mixer channel strip.'
+            : 'Audio files loop continuously. Use Play, Pause and Restart to control the clip. Gain trim, 3-band EQ, compressor, gate and Master / Bus A / Bus B sends are in the Mixer channel strip.'}
       </p>
       <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRightTab('audio')}>
         <SlidersHorizontal size={13} /> Open Mixer
@@ -803,7 +859,7 @@ function Inspector({ input, project }: { input: InputDef; project: Project }) {
       {input.type === 'color' && <ColorEditor input={input} />}
       {input.type === 'demo' && <DemoEditor input={input} />}
       {(input.type === 'camera' || input.type === 'screen' || input.type === 'video' || input.type === 'image') && <MediaEditor input={input} />}
-      {input.type === 'audio' && <AudioEditor input={input} />}
+      {(input.type === 'audio' || input.type === 'mic') && <AudioEditor input={input} />}
       {input.type === 'replay' && <ReplayEditor input={input} />}
       {input.type === 'scene' && <SceneEditor key={input.id} input={input} project={project} />}
     </>

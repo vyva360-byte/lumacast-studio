@@ -3,6 +3,7 @@ import {
   MULTIVIEW_MAX_CELLS,
   clampMultiviewPage,
   multiviewGrid,
+  multiviewMeterRects,
   multiviewPage,
   multiviewRects,
 } from './multiview';
@@ -115,5 +116,39 @@ describe('multiview layout rects', () => {
     expect(multiviewRects(4, 0, width, height)).toEqual([]);
     expect(multiviewRects(4, 4, 0, height)).toEqual([]);
     expect(multiviewRects(4, 4, width, -10)).toEqual([]);
+  });
+});
+
+describe('multiview audio meter rects', () => {
+  it('places two slim stereo bars in the bottom-right corner of a 4x4 cell', () => {
+    const meters = multiviewMeterRects({ x: 806, y: 456, w: 368, h: 207 });
+    expect(meters.left).toEqual({ x: 806 + 368 - 11.04 - 4 * 2 - 2, y: 456 + 207 - 11.04 - 24.84, w: 4, h: 24.84 });
+    expect(meters.right).toEqual({ x: meters.left.x + 6, y: meters.left.y, w: 4, h: 24.84 });
+    expect(meters.right.x + meters.right.w).toBeCloseTo(806 + 368 - 11.04, 6);
+    expect(meters.left.y + meters.left.h).toBeCloseTo(456 + 207 - 11.04, 6);
+    expect(meters.left.x).toBeGreaterThan(1152);
+    expect(meters.left.x).toBeLessThan(1154);
+    expect(meters.left.y).toBeGreaterThan(627);
+    expect(meters.left.y).toBeLessThan(628);
+  });
+
+  it('keeps the bars inside the cell for small and large rects', () => {
+    for (const rect of [
+      { x: 32, y: 18, w: 1536, h: 864 },
+      { x: 0, y: 0, w: 180, h: 101 },
+      { x: 100, y: 100, w: 60, h: 34 },
+    ]) {
+      const meters = multiviewMeterRects(rect);
+      for (const bar of [meters.left, meters.right]) {
+        expect(bar.x).toBeGreaterThan(rect.x);
+        expect(bar.y).toBeGreaterThan(rect.y);
+        expect(bar.x + bar.w).toBeLessThan(rect.x + rect.w);
+        expect(bar.y + bar.h).toBeLessThan(rect.y + rect.h);
+        expect(bar.w).toBeGreaterThanOrEqual(3);
+        expect(bar.h).toBeGreaterThanOrEqual(12);
+        expect(bar.h).toBeLessThanOrEqual(28);
+      }
+      expect(meters.right.x).toBeGreaterThan(meters.left.x + meters.left.w);
+    }
   });
 });

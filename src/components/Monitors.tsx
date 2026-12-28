@@ -28,6 +28,7 @@ import {
   clearOverlayChannel,
   cutToProgram,
   overlaySlotClick,
+  restartOnProgramTake,
   takeToProgram,
   toggleFtb,
 } from '../state/actions';
@@ -129,6 +130,7 @@ function TBar() {
     const from = valueRef.current;
     engine.releaseManual(from);
     const target = from >= 0.5 ? 1 : 0;
+    if (target === 1) restartOnProgramTake();
     const start = performance.now();
     const animate = () => {
       const t = clamp((performance.now() - start) / 260);
@@ -158,6 +160,7 @@ function TBar() {
     setBoth(next);
     if (next >= 0.999) {
       engine.releaseManual(1);
+      restartOnProgramTake();
       const start = performance.now();
       const animate = () => {
         const t = clamp((performance.now() - start) / 240);
@@ -455,7 +458,7 @@ export function Monitors() {
             {isRec && (
               <span className="screen-chip is-rec">
                 <span className="rec-dot" />
-                REC
+                {record.paused ? 'PAUSED' : 'REC'}
               </span>
             )}
             {ftb && <span className="screen-chip is-ftb">FTB</span>}

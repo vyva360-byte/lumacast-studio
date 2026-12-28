@@ -1,5 +1,6 @@
 import { engine } from '../engine/StudioEngine';
 import { useStudio } from '../state/store';
+import { wireWindowFullscreenButton } from './fullscreen';
 import { output2FromValue, output2Options, output2Value, resolveOutput2 } from './outputs';
 
 let multiviewWindow: Window | null = null;
@@ -16,6 +17,8 @@ body{display:flex;flex-direction:column}
 .bar .meta{margin-left:auto;color:#778592}
 .bar select{height:26px;margin-left:auto;padding:0 22px 0 8px;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:#0d141c;color:#eef2f4;font-family:inherit;font-size:11px;letter-spacing:0;max-width:260px;cursor:pointer}
 .bar .note{color:#778592;font-size:9.5px}
+.bar .fs{height:26px;padding:0 9px;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:#0d141c;color:#eef2f4;font-family:inherit;font-size:11px;letter-spacing:0;cursor:pointer;white-space:nowrap}
+.bar .fs:hover{background:#16212d;border-color:rgba(255,255,255,.26)}
 .stage{display:flex;flex:1;min-height:0;align-items:center;justify-content:center;padding:10px;background:radial-gradient(ellipse at center,#0c1219,#030507 72%)}
 canvas{display:block;width:min(100%,calc((100vh - 58px) * 16 / 9));height:auto;aspect-ratio:16/9;border-radius:6px;background:#000;box-shadow:0 20px 60px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.07)}
 `;
@@ -64,6 +67,10 @@ function openPopupWindow(opts: {
   return { win, canvas };
 }
 
+function wirePopupFullscreen(win: Window, button: HTMLElement | null): void {
+  wireWindowFullscreenButton(win, button, () => useStudio.getState().pushToast('Fullscreen was blocked by the browser.', 'warn'));
+}
+
 /** Opens the live multiview grid in a separate browser window. */
 export function popOutMultiview(): void {
   if (multiviewWindow && !multiviewWindow.closed) {
@@ -74,7 +81,7 @@ export function popOutMultiview(): void {
     name: 'lumacast-multiview',
     features: 'popup=yes,width=1280,height=720',
     title: 'LumaCast Multiview',
-    bar: '<strong>LUMACAST · MULTIVIEW</strong><span class="meta" id="lumacast-mv-page">Multiview</span>',
+    bar: '<strong>LUMACAST · MULTIVIEW</strong><span class="meta" id="lumacast-mv-page">Multiview</span><button type="button" class="fs" id="lumacast-mv-fs">Fullscreen</button>',
     canvasId: 'lumacast-multiview',
     canvasLabel: 'Multiview grid',
     canvasAttrs: 'width="1600" height="900"',
@@ -84,6 +91,7 @@ export function popOutMultiview(): void {
   if (!parts) return;
   const { win, canvas } = parts;
   const pageLabel = win.document.getElementById('lumacast-mv-page');
+  wirePopupFullscreen(win, win.document.getElementById('lumacast-mv-fs'));
 
   multiviewWindow = win;
   const generation = ++multiviewGeneration;
@@ -126,7 +134,7 @@ export function openOutput2Window(): void {
     name: 'lumacast-output-2',
     features: 'popup=yes,width=960,height=540',
     title: 'LumaCast Output 2',
-    bar: '<strong>LUMACAST · OUTPUT 2</strong><span class="note">Visual only</span><select id="lumacast-out2-source" aria-label="Output 2 source"></select>',
+    bar: '<strong>LUMACAST · OUTPUT 2</strong><span class="note">Visual only</span><select id="lumacast-out2-source" aria-label="Output 2 source"></select><button type="button" class="fs" id="lumacast-out2-fs">Fullscreen</button>',
     canvasId: 'lumacast-out2',
     canvasLabel: 'Output 2 picture',
     blockedMessage: 'The browser blocked the Output 2 window. Allow pop-ups for this site, then try again.',
@@ -134,6 +142,7 @@ export function openOutput2Window(): void {
   });
   if (!parts) return;
   const { win, canvas } = parts;
+  wirePopupFullscreen(win, win.document.getElementById('lumacast-out2-fs'));
   const select = win.document.getElementById('lumacast-out2-source') as HTMLSelectElement | null;
   if (!select) {
     win.close();

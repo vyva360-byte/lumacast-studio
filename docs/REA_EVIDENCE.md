@@ -41,11 +41,11 @@ No vMix page markup, stylesheets, scripts, images, logos, or downloadable files 
 | Cut and Fade/Transition buttons | Cut, Take, and 12 original procedural Canvas transitions: Fade, Zoom, Wipe, Vertical wipe, Slide, Vertical slide, Fly, Cross zoom, Fly rotate, Cube, Cube zoom, Merge | Implemented; transitions are original effects, not copies |
 | Manual transition control | Draggable T-bar with commit/cancel at the halfway point and arrow-key stepping | Implemented |
 | Fade to black | FTB toggle with animated fade and status indicators | Implemented |
-| Add Input variety | Camera, screen capture, video file, image, audio file, solid colour, built-in graphics, scenes, demo feeds | Implemented for browser-available sources; native capture cards and NDI are out of scope |
+| Add Input variety | Camera, microphone, screen capture, video file, image, audio file, solid colour, built-in graphics, scenes, demo feeds | Implemented for browser-available sources; native capture cards and NDI are out of scope |
 | Inputs are organised into tabs | Filter chips (All, Live, Media, Graphics, Scenes) and a draggable deck | Implemented in a simplified form; manual tab creation and categories are not included |
 | Overlays above Program | Four overlay channels with full-frame and picture-in-picture layouts, active state, and Preview-to-empty-slot assignment | Implemented |
-| Audio mixer with inputs, master, meters | Web Audio mixer with per-input volume, mute, solo, stereo meters, gain trim, 3-band EQ, compressor, noise gate, and Master / Bus A / Bus B sends; master, Bus A and Bus B faders and meters; local headphone cue with Master / Bus A / Bus B selector and volume; Follow Program and Solo on every bus | Implemented; one audio device per page, no sidechain, insert effects, or extra EQ bands |
-| Recording and External Output | MediaRecorder Program capture with master mix and automatic download; clean full-screen Output and pop-out browser window; Multiview tally grid in-app and in a pop-out window, with 16-input pages; extra Output 2 window with Program/Preview/input source and visual output only | Implemented with browser limits |
+| Audio mixer with inputs, master, meters | Web Audio mixer with per-input volume, mute, solo, stereo meters, gain trim, 3-band EQ, compressor, noise gate, and Master / Bus A / Bus B sends; master fader, meter and bypassable limiter; Bus A and Bus B faders and meters; local headphone cue with Master / Bus A / Bus B selector and volume; Follow Program and Solo on every bus | Implemented; one audio device per page, no sidechain, insert effects, or extra EQ bands |
+| Recording and External Output | MediaRecorder Program capture with master mix, pause/resume, recording bitrate setting and automatic download; clean Output and pop-out browser window with fullscreen; Multiview tally grid with audio level bars in-app and in a pop-out window, with 16-input pages and fullscreen; extra Output 2 window with Program/Preview/input source, visual output only and fullscreen | Implemented with browser limits |
 | Streaming | WHIP over WebRTC with optional bearer token and live statistics | Implemented for WHIP-capable endpoints; RTMP/SRT/NDI need an external relay |
 | Instant replay controller | Independent rolling 30-second Program buffer at 10 fps, mark in/out, presets, replay clips, queue and take live | Partially covered; simplified video-only replay, not full multi-angle replay |
 | Titles and graphics | Original lower third, scoreboard, news ticker and station ident with live text editing, style and accent controls | Implemented |
@@ -137,6 +137,42 @@ Not verified for Release 1.1:
 - Real listening on speakers or headphones: the sandbox has no audio device. Browser checks confirm meter levels, Web Audio routing changes, and persistence, not audible sound quality.
 - Separate hardware outputs or multi-device routing; the headphone cue shares the page's Web Audio output.
 - A live Buildkite run of the Release 1.1 commit.
+
+### Release 1.2 follow-up workflows (2026-12-28)
+
+Follow-up work after the Release 1.1 browser smoke pass. Six additions fit in the browser and were ranked by value and browser fit (highest first):
+
+1. Clip transport and Restart on take — direct control over every video and audio clip.
+2. Master limiter — protects Record, Stream, and the Master cue from clipping.
+3. Recording pause/resume and bitrate controls — useful in every recording session.
+4. Microphone input — adds a live voice source with only a microphone.
+5. Fullscreen for Clean Output, Multiview, and Output 2 — better monitoring and output on any display.
+6. Multiview audio meters — live audio levels at a glance.
+
+All six were added:
+
+- Clip transport: video files have Play/Pause and Restart in Control, a live position readout, and optional `restartOnTake`. Cut, Take, and T-bar commits restart a marked clip from the start; a T-bar cancelled below halfway does not restart. Audio files have Play/Pause and Restart in Control. Loop and speed edits apply to the loaded video element as well.
+- Microphone input: Add Input → Microphone requests audio-only `getUserMedia` with echo cancellation, noise suppression, and auto gain control. It is an audio channel in the Mixer and is live-only, so save drops it like camera and screen inputs.
+- Master limiter: optional `settings.masterLimiter` (`enabled`, `threshold` -36..0 dB, default -6) places a 20:1 DynamicsCompressor between Master and the Master meter, Record, Stream, and Master cue. Off is a hard bypass; the Mixer shows the threshold and live gain reduction. The browser run found residual compressor reduction even at neutral settings, so the engine bypasses the node directly and reports 0.0 dB while off.
+- Recording pause/resume and bitrates: `RecordState` carries `paused` and `pausedAt`; the footer and Recordings dialog pause and resume one MediaRecorder file, and the timer and saved duration omit paused time. Settings adds recording bitrate (2–20 Mbps, default 6 at 720p and 10 at 1080p). The Stream dialog adds a video bitrate cap (Auto or 2–10 Mbps) applied through `RTCRtpSender.setParameters` before the offer when supported. Optional `settings.encoding` stores both.
+- Fullscreen: Clean Output, Multiview, and Output 2 (in-app and pop-out windows) have Fullscreen buttons; `Esc` exits fullscreen before it closes the overlay. All pop-out windows share one fullscreen button helper.
+- Microphone recovery: Undo of a removed microphone marks the restored channel offline and shows guidance to reconnect it, like camera and screen inputs.
+- Default omission: Parsing and saving drop limiter and bitrate objects that match defaults, including explicit default values in hand-edited files. Changing the output format moves an unchanged recording bitrate to the new format default while keeping custom values.
+- Multiview audio meters: `multiviewMeterRects` places two slim stereo bars at the bottom-right of each name plate for inputs with audio, drawn from the same smoothed levels as the Mixer.
+
+Checks run on 2026-12-28:
+
+- `npm run typecheck` — passed.
+- `npm test` — 75 unit tests passed across 8 files. New tests cover encoding defaults (720p and 1080p), clamping, nearest-choice snapping, labels, format-change defaults and custom-value preservation; limiter defaults, clamping and default detection; multiview meter rect geometry; media time formatting; the Microphone deck filter and label; optional-field round trips, omission (including explicit default values) and clamping for Restart on take, limiter and encoding; and undo/redo of those edits.
+- `npm run build` — passed.
+- `npm run test:browser` — 36 browser checks passed in headless Chromium with 0 page errors and 0 console errors. The run used Playwright Chromium with extracted system libraries and fonts, a generated 48 kHz WAV as the fake microphone file (`--use-fake-device-for-media-stream --use-file-for-fake-audio-capture`), and the existing mocked WHIP endpoint. New checks cover video transport Pause/Play/Restart and the position readout, Restart on take on Cut and T-bar, recording pause/resume with a frozen timer and the Recordings dialog controls, recording and stream bitrate settings in Save, fullscreen toggles in Output 2, Multiview and Clean Output (in-app and pop-out) plus Escape exiting fullscreen first, audio clip transport in Control, Master limiter reduction at -6 dB and -24 dB and 0.0 dB after bypass, fake microphone live metering, mute/unmute and remove/undo recovery with offline guidance, and Multiview green meter pixels on the live pad with no green fill after muting.
+
+Not verified for Release 1.2:
+
+- Real listening on speakers or headphones, real microphone hardware, and camera or screen permission flows; the sandbox has no audio or capture devices, and the microphone check uses Chromium's fake capture device.
+- A live WebRTC peer to confirm stream bitrate capping end to end, and actual MediaRecorder file bitrate or size at each setting.
+- Fullscreen behaviour in Firefox and Safari, and fullscreen requested from a cross-origin embedded frame.
+- A live Buildkite run of the Release 1.2 commit.
 
 Not verified in this environment:
 

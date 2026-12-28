@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ExternalLink, LayoutGrid, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, LayoutGrid, Maximize2, Minimize2, X } from 'lucide-react';
 import { engine } from '../engine/StudioEngine';
+import { isElementFullscreen, toggleElementFullscreen } from '../lib/fullscreen';
 import { multiviewGrid } from '../lib/multiview';
 import { popOutMultiview } from '../lib/popouts';
 import { useStudio } from '../state/store';
@@ -14,6 +15,7 @@ function MultiviewScreen() {
   const toggleMultiview = useStudio((s) => s.toggleMultiview);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const grid = multiviewGrid(project.inputs.length);
   const [page, setPage] = useState(0);
   const currentPage = grid.pages > 1 ? ((page % grid.pages) + grid.pages) % grid.pages : 0;
@@ -34,6 +36,12 @@ function MultiviewScreen() {
   }, [grid.pages, currentPage]);
 
   useEffect(() => {
+    const onChange = () => setFullscreen(isElementFullscreen(dialogRef.current));
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let raf = 0;
@@ -49,8 +57,14 @@ function MultiviewScreen() {
     return () => cancelAnimationFrame(raf);
   }, [currentPage]);
 
+  const handleFullscreen = async () => {
+    const ok = await toggleElementFullscreen(dialogRef.current);
+    if (!ok) useStudio.getState().pushToast('Fullscreen was blocked by the browser.', 'warn');
+  };
+
   const isLive = stream.status === 'live';
   const isRec = record.status === 'recording';
+  const recPaused = isRec && record.paused;
 
   return (
     <div ref={dialogRef} tabIndex={-1} className="clean-output multiview-view" role="dialog" aria-modal="true" aria-label="Multiview">
@@ -64,14 +78,13 @@ function MultiviewScreen() {
           </span>
           {isLive && (
             <span className="clean-chip is-live">
-              <span className="live-dot" />
-              LIVE <LiveTimer startedAt={stream.startedAt} />
+              <span className="live-dot" /> LIVE <LiveTimer startedAt={stream.startedAt} />
             </span>
           )}
           {isRec && (
             <span className="clean-chip is-rec">
-              <span className="rec-dot" />
-              REC <LiveTimer startedAt={record.startedAt} />
+              <span className="rec-dot" /> {recPaused ? 'PAUSED' : 'REC'}{' '}
+              <LiveTimer startedAt={record.startedAt} pausedAt={recPaused ? record.pausedAt : null} />
             </span>
           )}
           <span className="mv-legend" aria-hidden="true">
@@ -112,6 +125,16 @@ function MultiviewScreen() {
               </button>
             </div>
           )}
+          <button
+            type="button"
+            className="clean-btn"
+            onClick={() => void handleFullscreen()}
+            title={fullscreen ? 'Exit fullscreen' : 'Show the multiview fullscreen'}
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          </button>
           <button type="button" className="clean-btn" onClick={popOutMultiview} title="Open the multiview in a separate browser window">
             <ExternalLink size={15} />
             Pop out
@@ -129,7 +152,7 @@ function MultiviewScreen() {
         <span>
           <LayoutGrid size={13} /> Inputs in deck order · up to 16 per page · pages change every 9 seconds
         </span>
-        <span>PGM green, PVW amber, active overlays lime. Pop-out window updates live.</span>
+        <span>PGM green, PVW amber, active overlays lime · level bars show sounding audio channels</span>
       </div>
     </div>
   );

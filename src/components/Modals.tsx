@@ -13,6 +13,7 @@ import {
   Layers,
   ListVideo,
   LoaderCircle,
+  Mic,
   Monitor,
   MoveHorizontal,
   Music,
@@ -30,11 +31,23 @@ import {
   X,
 } from 'lucide-react';
 import { PRESET_LABELS, SCENE_PRESETS } from '../lib/constants';
+import {
+  RECORD_BITRATE_MAX,
+  RECORD_BITRATE_MIN,
+  RECORD_BITRATE_STEP,
+  STREAM_BITRATE_CHOICES,
+  encodingForFormat,
+  patchEncoding,
+  recordBitrateMbps,
+  resolveEncoding,
+  streamBitrateLabel,
+} from '../lib/encoding';
 import { formatBytes, formatClock, presetBox, uid } from '../lib/utils';
 import {
   addCameraInput,
   addColorInput,
   addDemoInput,
+  addMicrophoneInput,
   addRecordingAsInput,
   addScreenInput,
   addTitleInput,
@@ -44,9 +57,10 @@ import {
   startRecording,
   startStream,
   stopStream,
+  toggleRecordingPause,
 } from '../state/actions';
 import { useStudio } from '../state/store';
-import type { InputDef, LayerPreset, SceneLayer, TitleKind } from '../types';
+import type { EncodingSettings, InputDef, LayerPreset, SceneLayer, TitleKind } from '../types';
 import { EmptyState, Kbd, LiveTimer, ModalShell } from './ui';
 
 const closeModal = () => useStudio.getState().closeModal();
@@ -61,6 +75,7 @@ const ADD_LIVE_CARDS: {
   onClick: () => void;
 }[] = [
   { title: 'Camera', description: 'Webcam or capture device with mic', icon: <Camera size={18} />, tone: 'coral', onClick: () => void addCameraInput() },
+  { title: 'Microphone', description: 'Voice-over or room mic, audio only', icon: <Mic size={18} />, tone: 'lime', onClick: () => void addMicrophoneInput() },
   { title: 'Screen capture', description: 'Share a tab, window or display', icon: <Monitor size={18} />, tone: 'blue', onClick: () => void addScreenInput() },
   { title: 'Video file', description: 'MP4, WebM, MOV and more', icon: <Film size={18} />, tone: 'violet', onClick: () => pickFiles('video') },
   { title: 'Image', description: 'PNG, JPG, GIF or WebP', icon: <ImageIcon size={18} />, tone: 'mint', onClick: () => pickFiles('image') },
@@ -146,7 +161,7 @@ function AddInputModal() {
       <div className="add-note">
         <Info size={14} />
         <span>
-          Camera and screen captures stay on this device. Imported files are kept in this browser’s local asset store so
+          Camera, screen and microphone captures stay on this device. Imported files are kept in this browser’s local asset store so
           they reopen with your project. You can also drag video, image, and audio files straight onto the window.
         </span>
       </div>
@@ -368,6 +383,14 @@ function SettingsModal() {
   ];
   const duration = settings.transitionDurationMs / 1000;
   const pct = ((duration - 0.2) / (2 - 0.2)) * 100;
+  const encoding = resolveEncoding(settings);
+  const minMbps = RECORD_BITRATE_MIN / 1000;
+  const maxMbps = RECORD_BITRATE_MAX / 1000;
+  const recordMbps = encoding.recordBitrateKbps / 1000;
+  const recordPct = ((recordMbps - minMbps) / (maxMbps - minMbps)) * 100;
+  const applyEncoding = (patch: Partial<EncodingSettings>) => {
+    setSettings({ encoding: patchEncoding(settings, patch) });
+  };
 
   return (
     <ModalShell
@@ -402,7 +425,13 @@ function SettingsModal() {
                 type="button"
                 className={`choice-card ${active ? 'is-active' : ''}`}
                 disabled={busy}
-                onClick={() => setSettings({ width: item.width, height: item.height })}
+                onClick={() =>
+                  setSettings({
+                    width: item.width,
+                    height: item.height,
+                    encoding: encodingForFormat(settings, item.width, item.height),
+                  })
+                }
                 aria-pressed={active}
               >
                 <strong>{item.title}</strong>
@@ -469,6 +498,27 @@ function SettingsModal() {
         </div>
       </section>
 
+      <section className="settings-section">
+        <div className="settings-head">
+          <strong>Recording bitrate</strong>
+          <span>Video bitrate for Program recordings. Higher values make larger files.</span>
+        </div>
+        <div className="settings-slider">
+          <input
+            type="range"
+            className="fader"
+            min={minMbps}
+            max={maxMbps}
+            step={RECORD_BITRATE_STEP / 1000}
+            value={recordMbps}
+            onChange={(event) => applyEncoding({ recordBitrateKbps: Math.round(Number(event.target.value) * 1000) })}
+            aria-label="Recording bitrate"
+            style={{ '--val': `${recordPct}%` } as React.CSSProperties}
+          />
+          <span className="fader-value mono">{recordBitrateMbps(encoding.recordBitrateKbps)}</span>
+        </div>
+      </section>
+
       <section className="settings-section danger-section">
         <div className="settings-head">
           <strong>Demo production</strong>
@@ -489,12 +539,17 @@ let lastWhipHost = '';
 function StreamModal() {
   const stream = useStudio((s) => s.stream);
   const settings = useStudio((s) => s.project.settings);
+  const setSettings = useStudio((s) => s.setSettings);
   const [endpoint, setEndpoint] = useState('');
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
 
   const connecting = stream.status === 'connecting';
   const live = stream.status === 'live';
+  const encoding = resolveEncoding(settings);
+  const setStreamCap = (streamMaxBitrateKbps: number) => {
+    setSettings({ encoding: patchEncoding(settings, { streamMaxBitrateKbps }) });
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -627,6 +682,23 @@ function StreamModal() {
                 {showToken ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
             </div>
+          </label>
+
+          <label className="field">
+            <span>Video bitrate cap</span>
+            <select
+              className="input"
+              aria-label="Stream video bitrate"
+              value={String(encoding.streamMaxBitrateKbps)}
+              onChange={(event) => setStreamCap(Number(event.target.value))}
+            >
+              {STREAM_BITRATE_CHOICES.map((kbps) => (
+                <option key={kbps} value={String(kbps)}>
+                  {streamBitrateLabel(kbps)}
+                </option>
+              ))}
+            </select>
+            <span className="hint-text">Auto lets WebRTC adapt the video bitrate to the network.</span>
           </label>
 
           <div className="stream-summary">
@@ -776,8 +848,13 @@ function RecordingsModal() {
         <div className="callout is-rec">
           <span className="rec-dot" />
           <span>
-            Recording is in progress · <LiveTimer startedAt={record.startedAt} /> · Stop from the footer when finished.
+            {record.paused ? 'Recording is paused' : 'Recording is in progress'} ·{' '}
+            <LiveTimer startedAt={record.startedAt} pausedAt={record.paused ? record.pausedAt : null} /> ·{' '}
+            {record.paused ? 'Resume' : 'Pause'} or stop from the footer.
           </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={toggleRecordingPause}>
+            {record.paused ? 'Resume' : 'Pause'}
+          </button>
         </div>
       )}
 

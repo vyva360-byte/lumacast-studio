@@ -1,4 +1,12 @@
-import type { AudioBusSettings, ChannelAudio, ChannelGate, HeadphoneCue, InputDef, ProjectSettings } from '../types';
+import type {
+  AudioBusSettings,
+  ChannelAudio,
+  ChannelGate,
+  HeadphoneCue,
+  InputDef,
+  MasterLimiterSettings,
+  ProjectSettings,
+} from '../types';
 
 /** Silent level used when a fader, mute, solo or Follow Program closes a channel. */
 export const SILENT_GAIN = 0.0001;
@@ -34,8 +42,13 @@ export function defaultAudioBuses(): AudioBusSettings {
   return { aVolume: 0.82, bVolume: 0.82, headphoneVolume: 1, headphoneCue: 'master' };
 }
 
+export function defaultMasterLimiter(): MasterLimiterSettings {
+  return { enabled: false, threshold: -6 };
+}
+
 const FALLBACK_CHANNEL_AUDIO: ChannelAudio = defaultChannelAudio();
 const FALLBACK_AUDIO_BUSES: AudioBusSettings = defaultAudioBuses();
+const FALLBACK_MASTER_LIMITER: MasterLimiterSettings = defaultMasterLimiter();
 
 export function cloneChannelAudio(audio: ChannelAudio): ChannelAudio {
   return {
@@ -97,6 +110,26 @@ export function normalizeAudioBuses(raw: unknown): AudioBusSettings | undefined 
 
 export function resolveAudioBuses(settings: Pick<ProjectSettings, 'audioBuses'> | undefined): AudioBusSettings {
   return settings?.audioBuses ?? FALLBACK_AUDIO_BUSES;
+}
+
+/** Reads the optional Master limiter settings. A missing field means the limiter is off at -6 dB. */
+export function normalizeMasterLimiter(raw: unknown): MasterLimiterSettings | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    enabled: readBool(raw.enabled, false),
+    threshold: round2(clampNumber(raw.threshold, -6, -36, 0)),
+  };
+}
+
+export function resolveMasterLimiter(settings: Pick<ProjectSettings, 'masterLimiter'> | undefined): MasterLimiterSettings {
+  return settings?.masterLimiter ?? FALLBACK_MASTER_LIMITER;
+}
+
+/** True when a limiter setting matches the off/-6 dB default and can be omitted from saved files. */
+export function isDefaultMasterLimiter(limiter: MasterLimiterSettings | undefined): boolean {
+  if (!limiter) return true;
+  const defaults = defaultMasterLimiter();
+  return limiter.enabled === defaults.enabled && limiter.threshold === defaults.threshold;
 }
 
 export function dbToGain(db: number): number {

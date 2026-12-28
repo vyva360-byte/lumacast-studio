@@ -6,13 +6,17 @@ import {
   dbToGain,
   defaultAudioBuses,
   defaultChannelAudio,
+  defaultMasterLimiter,
   effectiveFaderGain,
   gateEnvelope,
   hasChannelProcessing,
+  isDefaultMasterLimiter,
   normalizeAudioBuses,
   normalizeChannelAudio,
+  normalizeMasterLimiter,
   resolveAudioBuses,
   resolveChannelAudio,
+  resolveMasterLimiter,
   rmsToDb,
 } from './audio';
 import type { ChannelAudio } from '../types';
@@ -120,6 +124,31 @@ describe('bus and headphone settings', () => {
       headphoneCue: 'a',
     });
     expect(normalizeAudioBuses({ headphoneCue: 'b' })?.headphoneCue).toBe('b');
+  });
+});
+
+describe('Master limiter settings', () => {
+  it('uses an off limiter at -6 dB when the project has no masterLimiter field', () => {
+    expect(defaultMasterLimiter()).toEqual({ enabled: false, threshold: -6 });
+    expect(resolveMasterLimiter(undefined)).toEqual({ enabled: false, threshold: -6 });
+    expect(resolveMasterLimiter({})).toEqual({ enabled: false, threshold: -6 });
+  });
+
+  it('reads the enabled switch and clamps the threshold between -36 and 0 dB', () => {
+    expect(normalizeMasterLimiter(undefined)).toBeUndefined();
+    expect(normalizeMasterLimiter('loud')).toBeUndefined();
+    expect(normalizeMasterLimiter({})).toEqual({ enabled: false, threshold: -6 });
+    expect(normalizeMasterLimiter({ enabled: true, threshold: -99 })).toEqual({ enabled: true, threshold: -36 });
+    expect(normalizeMasterLimiter({ enabled: true, threshold: 12 })).toEqual({ enabled: true, threshold: 0 });
+    expect(normalizeMasterLimiter({ enabled: 'yes', threshold: -12.346 })).toEqual({ enabled: false, threshold: -12.35 });
+    expect(resolveMasterLimiter({ masterLimiter: { enabled: true, threshold: -18 } })).toEqual({ enabled: true, threshold: -18 });
+  });
+
+  it('detects default limiter settings for omission from saved files', () => {
+    expect(isDefaultMasterLimiter(undefined)).toBe(true);
+    expect(isDefaultMasterLimiter({ enabled: false, threshold: -6 })).toBe(true);
+    expect(isDefaultMasterLimiter({ enabled: false, threshold: -12 })).toBe(false);
+    expect(isDefaultMasterLimiter({ enabled: true, threshold: -6 })).toBe(false);
   });
 });
 
