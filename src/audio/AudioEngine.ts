@@ -55,6 +55,8 @@ interface PendingInput {
 
 const TARGET_GAIN = SILENT_GAIN;
 const GATE_TICK_MS = 25;
+/** Gate gains below this value snap to zero. Smaller changes are skipped to avoid extra AudioParam updates. */
+const GATE_STEP_EPSILON = 0.0001;
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -70,6 +72,7 @@ export class AudioEngine {
   private cue: HeadphoneCue = 'master';
   private cueNode: GainNode | null = null;
   private gateTimer: number | null = null;
+  private lastGateTick = 0;
   private lastState: StudioState | null = null;
   private pending = new Map<string, PendingInput>();
   private entries = new Map<string, ChannelEntry>();
@@ -526,6 +529,10 @@ export class AudioEngine {
   private processGates(): void {
     const ctx = this.ctx;
     const state = this.lastState;
+    // Use real elapsed time so a delayed timer does not stretch the gate release.
+    const tickAt = performance.now();
+    const dtMs = this.lastGateTick ? Math.min(250, Math.max(0, tickAt - this.lastGateTick)) : GATE_TICK_MS;
+    this.lastGateTick = tickAt;
     if (!ctx || !state || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     for (const input of state.project.inputs) {
@@ -541,10 +548,12 @@ export class AudioEngine {
         continue;
       }
       const levelDb = rmsToDb(this.readRms(entry.preGate, entry.preGateData));
-      const next = gateEnvelope(entry.gateLevel, levelDb, gate, GATE_TICK_MS);
-      if (Math.abs(next - entry.gateLevel) > 0.0015) {
-        entry.gateLevel = next;
-        entry.gate.gain.setTargetAtTime(next, now, 0.012);
+      const raw = gateEnvelope(entry.gateLevel, levelDb, gate, dtMs);
+      // Snap a nearly closed gate to zero so the channel does not leak signal.
+      const target = raw < GATE_STEP_EPSILON ? 0 : raw;
+      if (Math.abs(target - entry.gateLevel) > 1e-5) {
+        entry.gateLevel = target;
+        entry.gate.gain.setTargetAtTime(target, now, 0.012);
       }
     }
   }

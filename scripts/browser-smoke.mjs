@@ -141,6 +141,19 @@ async function meterLevels(locator) {
   );
 }
 
+async function canvasPixels(page, selector, points) {
+  return page.evaluate(
+    ({ selector, points }) => {
+      const canvas = document.querySelector(selector);
+      if (!(canvas instanceof HTMLCanvasElement)) return null;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      return points.map(([x, y]) => Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data));
+    },
+    { selector, points },
+  );
+}
+
 async function waitForTileReady(page, name, timeout = 12000) {
   await page.waitForFunction(
     (tileName) => {
@@ -865,7 +878,18 @@ async function main() {
     await page.waitForTimeout(150);
   });
 
-  await step('Multiview shows Program, Preview and overlay tallies and pops out', async () => {
+  await step('Multiview pages, auto-advance, tallies and pop-out work above 16 inputs', async () => {
+    // Grow the deck from 15 to 17 inputs so Multiview must use two fixed 4x4 pages.
+    for (let i = 0; i < 2; i += 1) {
+      const before = (await tileNames(page)).length;
+      await page.locator('.footer-add').click();
+      await page.getByRole('dialog', { name: 'Add an input' }).waitFor({ state: 'visible' });
+      await page.locator('.add-card', { hasText: 'Colour' }).first().click();
+      await page.waitForFunction((count) => document.querySelectorAll('.input-tile').length === count + 1, before);
+      assert((await page.getByRole('dialog').count()) === 0, 'Add Input dialog should close after adding a colour');
+    }
+    assert((await tileNames(page)).length === 17, `Expected 17 inputs before Multiview, saw ${(await tileNames(page)).length}`);
+
     await tile(page, 'Studio Wide').click();
     await page.locator('.cut-btn').click();
     assert((await sourceName(page, 'program')) === 'Studio Wide', 'Studio Wide should be on Program before opening Multiview');
@@ -875,61 +899,66 @@ async function main() {
     await page.getByRole('button', { name: 'Multiview', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Multiview' });
     await dialog.waitFor({ state: 'visible' });
+    const gridSelector = '.multiview-view canvas[aria-label="Multiview grid"]';
     await page.waitForTimeout(600);
-    const grid = await page.evaluate(() => {
-      const canvas = document.querySelector('.multiview-view canvas[aria-label="Multiview grid"]');
-      if (!(canvas instanceof HTMLCanvasElement)) return null;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      const width = canvas.width;
-      const height = canvas.height;
-      const margin = 18;
-      const gap = 12;
-      const cols = 4;
-      const rows = 4;
-      const availW = width - margin * 2;
-      const availH = height - margin * 2;
-      const slotW = (availW - gap * (cols - 1)) / cols;
-      const slotH = (availH - gap * (rows - 1)) / rows;
-      const w = Math.min(slotW, (slotH * 16) / 9);
-      const h = (w * 9) / 16;
-      const totalW = w * cols + gap * (cols - 1);
-      const totalH = h * rows + gap * (rows - 1);
-      const startX = (width - totalW) / 2;
-      const startY = (height - totalH) / 2;
-      const sample = (x, y) => Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data);
-      const cell = (index) => {
-        const col = index % cols;
-        const row = Math.floor(index / cols);
-        const x = startX + col * (w + gap);
-        const y = startY + row * (h + gap);
-        return { top: sample(x + w / 2, y + 2), left: sample(x + 2, y + h / 2) };
-      };
-      const data = ctx.getImageData(0, 0, width, height).data;
-      let total = 0;
-      let count = 0;
-      let nonBlack = 0;
-      for (let i = 0; i < data.length; i += 4 * 17) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        if (r + g + b > 36) nonBlack += 1;
-        total += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        count += 1;
-      }
-      return { width, height, avg: total / count, nonBlack: nonBlack / count, program: cell(0), preview: cell(3), overlay: cell(5), plain: cell(4) };
+    const gridStats = await canvasStats(page, gridSelector);
+    assert(gridStats && gridStats.width === 1600 && gridStats.height === 900, `Multiview canvas should be 1600x900, saw ${gridStats?.width}x${gridStats?.height}`);
+    assert(gridStats.avg > 5 && gridStats.nonBlack > 0.2, `Multiview canvas looks blank (avg ${gridStats?.avg})`);
+
+    // Above 16 inputs the grid stays 4x4: cell 0 is x=46..414, y=18..225. Sample top borders of cells.
+    const cellTop = (col, row) => [46 + col * 380 + 184, 18 + row * 219 + 2];
+    const tally = await canvasPixels(page, gridSelector, [
+      cellTop(0, 0), // Studio Wide on Program
+      cellTop(3, 0), // Test Bars in Preview
+      cellTop(1, 1), // Lower Third with active Overlay 1
+      cellTop(0, 1), // Show Countdown, plain input
+    ]);
+    assert(tally, 'Multiview canvas pixels could not be read');
+    const [pr, pg, pb] = tally[0];
+    assert(pg > pr + 80 && pg > pb + 40, `Program cell border should be green, saw rgb(${tally[0].slice(0, 3).join(', ')})`);
+    const [yR, yG, yB] = tally[1];
+    assert(yR > 220 && yG > 120 && yG < 215 && yB < 110, `Preview cell border should be amber, saw rgb(${tally[1].slice(0, 3).join(', ')})`);
+    const [oR, oG, oB] = tally[2];
+    assert(oR > 160 && oG > 220 && oB < 130, `Overlay cell border should be lime, saw rgb(${tally[2].slice(0, 3).join(', ')})`);
+    const [nR, nG, nB] = tally[3];
+    assert(!(nG > nR + 80) && !(nR > 220 && nB < 110), `Plain cell border should be neutral, saw rgb(${tally[3].slice(0, 3).join(', ')})`);
+
+    const pageLabel = dialog.locator('.mv-page-label');
+    const prevPage = dialog.getByRole('button', { name: 'Previous multiview page' });
+    const nextPage = dialog.getByRole('button', { name: 'Next multiview page' });
+    assert((await prevPage.count()) === 1 && (await nextPage.count()) === 1, 'Two pages should show previous and next page buttons');
+    assert((await pageLabel.innerText()).trim() === '1 / 2', `Multiview should start on page 1 / 2, saw "${(await pageLabel.innerText()).trim()}"`);
+
+    await nextPage.click();
+    await page.waitForFunction(() => document.querySelector('.multiview-view .mv-page-label')?.textContent?.trim() === '2 / 2');
+    await page.waitForTimeout(450);
+    const pageTwoStats = await canvasStats(page, gridSelector);
+    assert(pageTwoStats && pageTwoStats.avg > 4, `Multiview page 2 looks blank (avg ${pageTwoStats?.avg})`);
+    assert(pageTwoStats.hash !== gridStats.hash, 'Multiview page 2 should draw a different picture than page 1');
+    const pageTwoPixels = await canvasPixels(page, gridSelector, [
+      [230, 20], // cell 0 top border
+      [230, 120], // cell 0 picture (the 17th input)
+      [610, 120], // cell 1 stays empty
+    ]);
+    assert(pageTwoPixels, 'Multiview page 2 pixels could not be read');
+    const [bR, bG, bB] = pageTwoPixels[0];
+    assert(
+      !(bG > bR + 80) && !(bR > 220 && bB < 110) && !(bR > 160 && bG > 220 && bB < 130),
+      `Page 2 cell 0 should have a neutral border, saw rgb(${pageTwoPixels[0].slice(0, 3).join(', ')})`,
+    );
+    const fillSum = pageTwoPixels[1][0] + pageTwoPixels[1][1] + pageTwoPixels[1][2];
+    assert(fillSum > 45, `Page 2 cell 0 should show the 17th input, saw rgb(${pageTwoPixels[1].slice(0, 3).join(', ')})`);
+    const emptySum = pageTwoPixels[2][0] + pageTwoPixels[2][1] + pageTwoPixels[2][2];
+    assert(emptySum < 70, `Page 2 cell 1 should stay empty, saw rgb(${pageTwoPixels[2].slice(0, 3).join(', ')})`);
+
+    await prevPage.click();
+    await page.waitForFunction(() => document.querySelector('.multiview-view .mv-page-label')?.textContent?.trim() === '1 / 2');
+    // A manual page change restarts the 9-second auto-advance timer.
+    await page.waitForTimeout(1000);
+    assert((await pageLabel.innerText()).trim() === '1 / 2', 'Multiview should stay on the chosen page before the auto-advance delay');
+    await page.waitForFunction(() => document.querySelector('.multiview-view .mv-page-label')?.textContent?.trim() === '2 / 2', undefined, {
+      timeout: 15000,
     });
-    assert(grid && grid.width === 1600 && grid.height === 900, `Multiview canvas should be 1600x900, saw ${grid?.width}x${grid?.height}`);
-    assert(grid.avg > 5 && grid.nonBlack > 0.2, `Multiview canvas looks blank (avg ${grid.avg})`);
-    const [pr, pg, pb] = grid.program.top;
-    assert(pg > pr + 80 && pg > pb + 40, `Program cell border should be green, saw rgb(${grid.program.top.slice(0, 3).join(', ')})`);
-    const [yR, yG, yB] = grid.preview.top;
-    assert(yR > 220 && yG > 120 && yG < 215 && yB < 110, `Preview cell border should be amber, saw rgb(${grid.preview.top.slice(0, 3).join(', ')})`);
-    const [oR, oG, oB] = grid.overlay.top;
-    assert(oR > 160 && oG > 220 && oB < 130, `Overlay cell border should be lime, saw rgb(${grid.overlay.top.slice(0, 3).join(', ')})`);
-    const [nR, nG, nB] = grid.plain.top;
-    assert(!(nG > nR + 80) && !(nR > 220 && nB < 110), `Plain cell border should be neutral, saw rgb(${grid.plain.top.slice(0, 3).join(', ')})`);
-    assert((await dialog.locator('.mv-page-nav').count()) === 0, 'A single page of 15 inputs should hide the page buttons');
 
     const [mvPopup] = await Promise.all([
       context.waitForEvent('page'),
@@ -944,10 +973,37 @@ async function main() {
       undefined,
       { timeout: 8000 },
     );
-    await mvPopup.waitForTimeout(600);
-    const popupStats = await canvasStats(mvPopup, '#lumacast-multiview');
-    assert(popupStats && popupStats.avg > 5 && popupStats.nonBlack > 0.2, `Multiview pop-out canvas looks blank (avg ${popupStats?.avg})`);
-    assert((await mvPopup.locator('#lumacast-mv-page').innerText()).includes('15 inputs'), 'Multiview pop-out should show the input count');
+    await mvPopup.waitForFunction(() => document.getElementById('lumacast-mv-page')?.textContent?.trim() === 'Page 1 / 2', undefined, {
+      timeout: 8000,
+    });
+    const popupPageOne = await canvasStats(mvPopup, '#lumacast-multiview');
+    assert(popupPageOne && popupPageOne.avg > 5 && popupPageOne.nonBlack > 0.2, `Multiview pop-out canvas looks blank (avg ${popupPageOne?.avg})`);
+    await mvPopup.waitForFunction(() => document.getElementById('lumacast-mv-page')?.textContent?.trim() === 'Page 2 / 2', undefined, {
+      timeout: 15000,
+    });
+    await mvPopup.waitForTimeout(500);
+    const popupPageTwo = await canvasStats(mvPopup, '#lumacast-multiview');
+    assert(popupPageTwo && popupPageTwo.avg > 4, `Multiview pop-out page 2 looks blank (avg ${popupPageTwo?.avg})`);
+    assert(popupPageTwo.hash !== popupPageOne.hash, 'Multiview pop-out should change its picture when auto-advance moves to page 2');
+    const popupPageTwoPixels = await canvasPixels(mvPopup, '#lumacast-multiview', [
+      [230, 20],
+      [230, 120],
+      [610, 120],
+    ]);
+    assert(popupPageTwoPixels, 'Multiview pop-out page 2 pixels could not be read');
+    const [qR, qG, qB] = popupPageTwoPixels[0];
+    assert(
+      !(qG > qR + 80) && !(qR > 220 && qB < 110) && !(qR > 160 && qG > 220 && qB < 130),
+      `Pop-out page 2 cell 0 should have a neutral border, saw rgb(${popupPageTwoPixels[0].slice(0, 3).join(', ')})`,
+    );
+    assert(
+      popupPageTwoPixels[1][0] + popupPageTwoPixels[1][1] + popupPageTwoPixels[1][2] > 45,
+      `Pop-out page 2 cell 0 should show the 17th input, saw rgb(${popupPageTwoPixels[1].slice(0, 3).join(', ')})`,
+    );
+    assert(
+      popupPageTwoPixels[2][0] + popupPageTwoPixels[2][1] + popupPageTwoPixels[2][2] < 70,
+      `Pop-out page 2 cell 1 should stay empty, saw rgb(${popupPageTwoPixels[2].slice(0, 3).join(', ')})`,
+    );
     await mvPopup.close();
     await page.waitForTimeout(150);
 
@@ -977,6 +1033,70 @@ async function main() {
     await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
     assert((await restored.getByLabel('Control Room Pad gain trim').inputValue()) === '6', 'Undo should restore channel processing');
     await restored.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+  });
+
+  await step('pad gain trim attenuates and the noise gate closes and reopens', async () => {
+    const channel = page.locator('.mix-channel', { hasText: 'Control Room Pad' });
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
+    const compressor = channel.getByRole('switch', { name: 'Control Room Pad compressor' });
+    const gate = channel.getByRole('switch', { name: 'Control Room Pad gate' });
+    assert((await compressor.getAttribute('aria-checked')) === 'true', 'Pad compressor should be on before this check');
+    assert((await gate.getAttribute('aria-checked')) === 'true', 'Pad gate should be on before this check');
+
+    // Turn off dynamics first so the meter shows the gain trim alone.
+    await compressor.click();
+    await gate.click();
+    const trim = channel.getByLabel('Control Room Pad gain trim');
+    await setRange(trim, 6);
+    await page.waitForTimeout(800);
+    const loud = await meterLevels(channel);
+    assert(loud.some((level) => level > 0.05), `Pad at +6 dB gain trim should meter clearly (levels ${loud.join(', ')})`);
+
+    await setRange(trim, -24);
+    await page.waitForTimeout(1400);
+    const quiet = await meterLevels(channel);
+    assert(
+      Math.max(...quiet) < Math.max(...loud) * 0.55,
+      `Gain trim at -24 dB should attenuate the pad meter (loud ${loud.join(', ')}, quiet ${quiet.join(', ')})`,
+    );
+    assert(Math.min(...quiet) >= 0.0119, `Attenuated meter should stay above the display floor (levels ${quiet.join(', ')})`);
+
+    await setRange(trim, 6);
+    await page.waitForTimeout(800);
+    const restored = await meterLevels(channel);
+    assert(
+      Math.max(...restored) > Math.max(...quiet) * 2,
+      `Gain trim back at +6 dB should raise the pad meter (quiet ${quiet.join(', ')}, restored ${restored.join(', ')})`,
+    );
+
+    // Noise gate: open at -70 dB, closed at 0 dB, then open again.
+    await gate.click();
+    await setRange(channel.getByLabel('Control Room Pad gate threshold'), -70);
+    await setRange(channel.getByLabel('Control Room Pad gate release'), 300);
+    assert((await gate.getAttribute('aria-checked')) === 'true', 'Gate should be on for the gate check');
+    assert(
+      (await channel.innerText()).includes('300 ms'),
+      'Gate release readout should show 300 ms',
+    );
+    await page.waitForTimeout(800);
+    const gateOpen = await meterLevels(channel);
+    assert(gateOpen.some((level) => level > 0.05), `Gate open at -70 dB should pass the pad (levels ${gateOpen.join(', ')})`);
+
+    await setRange(channel.getByLabel('Control Room Pad gate threshold'), 0);
+    assert((await channel.getByLabel('Control Room Pad gate threshold').inputValue()) === '0', 'Gate threshold should be 0 dB');
+    await page.waitForTimeout(2000);
+    const gateClosed = await meterLevels(channel);
+    assert(gateClosed.every((level) => level < 0.04), `Gate at 0 dB should close the pad (levels ${gateClosed.join(', ')})`);
+
+    await setRange(channel.getByLabel('Control Room Pad gate threshold'), -70);
+    await page.waitForTimeout(900);
+    const gateReopened = await meterLevels(channel);
+    assert(gateReopened.some((level) => level > 0.05), `Gate back at -70 dB should reopen the pad (levels ${gateReopened.join(', ')})`);
+    assert(
+      gateReopened.some((level) => level > Math.max(...gateClosed) * 2.5),
+      `Gate reopen should raise the meter well above the closed level (closed ${gateClosed.join(', ')}, open ${gateReopened.join(', ')})`,
+    );
+    await channel.getByRole('button', { name: 'Channel processing for Control Room Pad' }).click();
   });
 
   await step('Open reads an earlier-main interchange file with scenes, virtual demo, chroma and title fields', async () => {
