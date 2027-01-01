@@ -245,6 +245,8 @@ export interface RecordingClip {
   interrupted?: boolean;
   /** True when the clip was rebuilt from browser storage after a reload or crash. */
   recovered?: boolean;
+  /** Browser storage session this clip belongs to; kept for interrupted and recovered clips. */
+  storedSessionId?: string;
 }
 
 export interface ReplayClipMeta {

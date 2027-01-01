@@ -10,6 +10,7 @@ import {
   attachSynthPad,
   detachAllMedia,
   detachMedia,
+  getLiveSourceTracks,
   getMediaRuntime,
   restartClipPlayback,
 } from '../lib/media';
@@ -796,6 +797,8 @@ let recordChunkSeq = 0;
 let recordTrackBindings: TrackEndedBinding[] = [];
 let recordPersistChain: Promise<void> = Promise.resolve();
 let recordStorageWarned = false;
+let recordStopPending = false;
+const recoveredSessionIds = new Set<string>();
 
 function warnRecordStorageOnce(): void {
   if (recordStorageWarned) return;
@@ -865,10 +868,13 @@ export function startRecording(): void {
     recordProjectName = state.project.name || 'recording';
     recordSessionId = sessionId;
     recordPersistChain = Promise.resolve();
+    recordStopPending = false;
 
-    // Bind source tracks before the first chunk so a device removal or stopped capture is
-    // reported as an interruption and keeps the recoverable part of the file.
-    recordTrackBindings = tracks.map((track) =>
+    // Bind the recorder's output tracks and every live capture stream track before the first
+    // chunk, so a device removal or a stopped capture is reported as an interruption and keeps
+    // the recoverable part of the file. Calling track.stop() from the app does not fire `ended`.
+    const sourceTracks = getLiveSourceTracks().filter((track) => !tracks.includes(track));
+    recordTrackBindings = [...tracks, ...sourceTracks].map((track) =>
       bindTrackEnded(track, () => handleRecordingInterruption('track-ended')),
     );
 
@@ -923,6 +929,7 @@ function handleRecordingInterruption(reason: RecordingEndReason): void {
 }
 
 function cleanupRecordStream(): void {
+  recordStopPending = false;
   for (const binding of recordTrackBindings) binding.detach();
   recordTrackBindings = [];
   if (recordStream) {
@@ -974,14 +981,19 @@ function finalizeRecording(reason: RecordingEndReason): void {
     duration: durationSec,
     createdAt: Date.now(),
     mime: blob.type,
+    ...(sessionId ? { storedSessionId: sessionId } : {}),
     ...(interrupted ? { interrupted: true } : {}),
   };
   useStudio.getState().addRecording(clip);
   downloadBlob(blob, name);
   if (sessionId) {
-    const descriptor = { status: 'complete' as const, durationSec, name, mime: blob.type };
+    // An interrupted clip keeps its chunks in browser storage until the user deletes it, so a
+    // later reload can rebuild it again. A complete clip drops its encoder chunks right away.
+    const descriptor = interrupted
+      ? { status: 'interrupted' as const, durationSec, name, mime: blob.type }
+      : { status: 'complete' as const, durationSec, name, mime: blob.type };
     recordPersistChain = recordPersistChain
-      .then(() => markStoredSession(sessionId, descriptor, true))
+      .then(() => markStoredSession(sessionId, descriptor, !interrupted))
       .catch(() => undefined);
   }
   if (interrupted) {
@@ -992,17 +1004,34 @@ function finalizeRecording(reason: RecordingEndReason): void {
 }
 
 export function stopRecording(): void {
+  // A second click while the encoder is flushing must not finalize early: MediaRecorder.stop()
+  // marks the recorder inactive at once but emits the last dataavailable and stop events later.
+  if (recordStopPending) return;
+  if (!recordGuard || recordGuard.finalized) return;
   if (recordEndReason === null) recordEndReason = 'stop';
+  const stopReason = recordEndReason;
   const recorder = mediaRecorder;
-  if (recorder && recorder.state !== 'inactive') {
+  if (!recorder) {
+    finalizeRecording(stopReason);
+    return;
+  }
+  recordStopPending = true;
+  if (recorder.state !== 'inactive') {
     try {
       recorder.stop();
     } catch {
-      finalizeRecording(recordEndReason ?? 'stop');
+      recordStopPending = false;
+      finalizeRecording(stopReason);
+      return;
     }
-  } else {
-    finalizeRecording(recordEndReason ?? 'stop');
   }
+  // Wait for the recorder's own stop event; if the browser never sends it, finish anyway.
+  setTimeout(() => {
+    if (recordGuard && !recordGuard.finalized && recordStopPending) {
+      recordStopPending = false;
+      finalizeRecording(stopReason);
+    }
+  }, 1500);
 }
 
 /** Pauses the active recording without closing the file. */
@@ -1054,6 +1083,18 @@ export function downloadRecording(clip: RecordingClip): void {
   downloadBlob(clip.blob, clip.name);
 }
 
+/** Removes a clip from the library and drops its stored recovery session, if any. */
+export function deleteRecording(clip: RecordingClip): void {
+  useStudio.getState().removeRecording(clip.id);
+  if (clip.storedSessionId && recordingStorageAvailable()) {
+    recoveredSessionIds.delete(clip.storedSessionId);
+    const sessionId = clip.storedSessionId;
+    recordPersistChain = recordPersistChain
+      .then(() => discardStoredSession(sessionId))
+      .catch(() => undefined);
+  }
+}
+
 export async function addRecordingAsInput(clip: RecordingClip): Promise<void> {
   const input: InputDef = {
     id: uid('video'),
@@ -1098,7 +1139,7 @@ export async function recoverStoredRecordings(): Promise<void> {
   }
   let recovered = 0;
   for (const session of sessions) {
-    if (session.id === recordSessionId) continue;
+    if (session.id === recordSessionId || recoveredSessionIds.has(session.id)) continue;
     try {
       const blob = await readStoredRecordingBlob(session);
       if (!blob) {
@@ -1120,9 +1161,12 @@ export async function recoverStoredRecordings(): Promise<void> {
         mime: blob.type || session.mime.split(';')[0] || 'video/webm',
         interrupted: true,
         recovered: true,
+        storedSessionId: session.id,
       };
       useStudio.getState().addRecording(clip);
-      await markStoredSession(session.id, { status: 'recovered' }, true);
+      recoveredSessionIds.add(session.id);
+      // Keep the chunks: a second reload must be able to rebuild the clip until the user deletes it.
+      await markStoredSession(session.id, { status: 'recovered' }, false);
       recovered += 1;
     } catch {
       // Keep the stored session for a later retry instead of deleting recoverable media.

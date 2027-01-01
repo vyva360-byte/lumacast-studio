@@ -51,6 +51,7 @@ import {
   addRecordingAsInput,
   addScreenInput,
   addTitleInput,
+  deleteRecording,
   downloadRecording,
   pickFiles,
   resetToDemoProject,
@@ -815,7 +816,6 @@ function ShortcutsModal() {
 function RecordingsModal() {
   const recordings = useStudio((s) => s.recordings);
   const record = useStudio((s) => s.record);
-  const removeRecording = useStudio((s) => s.removeRecording);
   const isRecording = record.status === 'recording';
 
   return (
@@ -891,7 +891,7 @@ function RecordingsModal() {
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => void addRecordingAsInput(clip)}>
                   <Play size={12} /> Use as input
                 </button>
-                <button type="button" className="icon-btn danger" onClick={() => removeRecording(clip.id)} title="Delete recording" aria-label={`Delete ${clip.name}`}>
+                <button type="button" className="icon-btn danger" onClick={() => deleteRecording(clip)} title="Delete recording" aria-label={`Delete ${clip.name}`}>
                   <Trash2 size={15} />
                 </button>
               </div>

@@ -231,7 +231,8 @@ export class AudioEngine {
   }
 
   private register(input: InputDef, spec: SourceSpec): void {
-    this.detachEntry(input.id, false);
+    // Detach the old entry without touching the mix; updateMix runs once after the new entry exists.
+    this.detachEntry(input.id, false, false);
     this.ensure();
     if (this.ctx) {
       this.createEntry(input.id, spec, input);
@@ -407,6 +408,9 @@ export class AudioEngine {
         const soloActive = this.soloActiveFor(state);
         this.applyChannelState(entry, source, state, ctx.currentTime, soloActive, collectOnAirIds(state.project));
       }
+      // Recalculate the whole mix with the new entry present, so a re-attached channel that holds
+      // an eligible solo closes the other channels again.
+      this.updateMix(state);
     }
   }
 

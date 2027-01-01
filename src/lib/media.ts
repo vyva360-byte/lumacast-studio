@@ -15,6 +15,18 @@ export function getMediaRuntime(id: string): MediaRuntime | undefined {
   return runtimes.get(id);
 }
 
+/** Every live track of the attached camera, screen or microphone streams. */
+export function getLiveSourceTracks(): MediaStreamTrack[] {
+  const tracks: MediaStreamTrack[] = [];
+  for (const runtime of runtimes.values()) {
+    if (!runtime.stream) continue;
+    for (const track of runtime.stream.getTracks()) {
+      if (track.readyState === 'live') tracks.push(track);
+    }
+  }
+  return tracks;
+}
+
 export interface ClipPlayback {
   paused: boolean;
   ended: boolean;

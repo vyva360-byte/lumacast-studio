@@ -92,8 +92,12 @@ export function interruptedFileName(name: string): string {
   return name.replace(/(\.[a-z0-9]+)$/i, '-interrupted$1');
 }
 
+/**
+ * A session can be rebuilt again on every launch until it is complete or the user deletes it.
+ * Recovered sessions keep their chunks on purpose so a second reload cannot lose the partial file.
+ */
 export function isRecoverableRecording(session: RecoverableSessionLike): boolean {
-  return session.status !== 'complete' && session.status !== 'recovered' && session.chunkCount > 0;
+  return session.status !== 'complete' && session.chunkCount > 0;
 }
 
 export interface TrackEndedBinding {
@@ -106,7 +110,7 @@ export interface TrackLike {
 }
 
 /**
- * Binds a recorder source track's real `ended` event (device removal or stopped capture).
+ * Binds a source track's real `ended` event (device removal or stopped capture).
  * Calling track.stop() does not fire `ended`; a real source loss does.
  */
 export function bindTrackEnded(track: TrackLike, onEnded: () => void): TrackEndedBinding {

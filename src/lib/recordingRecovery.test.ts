@@ -144,12 +144,13 @@ describe('recording file names', () => {
 });
 
 describe('recoverable session filter', () => {
-  it('only offers unfinished sessions that hold chunks', () => {
+  it('offers every non-complete session with chunks, including one already recovered', () => {
     expect(isRecoverableRecording({ status: 'recording', chunkCount: 2 })).toBe(true);
     expect(isRecoverableRecording({ status: 'interrupted', chunkCount: 1 })).toBe(true);
+    expect(isRecoverableRecording({ status: 'recovered', chunkCount: 3 })).toBe(true);
     expect(isRecoverableRecording({ status: 'recording', chunkCount: 0 })).toBe(false);
+    expect(isRecoverableRecording({ status: 'recovered', chunkCount: 0 })).toBe(false);
     expect(isRecoverableRecording({ status: 'complete', chunkCount: 3 })).toBe(false);
-    expect(isRecoverableRecording({ status: 'recovered', chunkCount: 3 })).toBe(false);
   });
 });
 

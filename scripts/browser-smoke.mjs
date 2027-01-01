@@ -1792,6 +1792,11 @@ async function main() {
     assert(probeSoloed.avg < 0.05, `Solo on the pad should close the other audio channel (${windowText(probeSoloed)})`);
     const padSoloed = await meterWindow(padMeter, 700);
     assert(padSoloed.avg > 0.2, `Solo on the pad should keep the pad live (${windowText(padSoloed)})`);
+    const probeClosedTag = (await page.locator('.mix-channel', { hasText: 'EQ Probe' }).locator('.mix-state').innerText()).trim();
+    assert(
+      probeClosedTag === 'CLOSED BY SOLO',
+      `A channel closed by another channel's solo should be labelled CLOSED BY SOLO, saw ${probeClosedTag}`,
+    );
     await soloPad.click();
     assert((await soloPad.getAttribute('aria-pressed')) === 'false', 'Solo should turn off for the pad');
     await page.waitForTimeout(1000);
@@ -2300,6 +2305,104 @@ async function main() {
     for (const key of keysBefore) {
       assert(keysAfter.includes(key), `Saved project asset ${key} should stay in IndexedDB after reload cleanup`);
     }
+  });
+
+  await step('an interrupted recording kept in browser storage is recovered across reloads and dropped on delete', async () => {
+    const sessionId = 'rec-browser-recovery-1';
+    await page.evaluate(async ({ id }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-recordings', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(['sessions', 'chunks'], 'readwrite');
+        const now = Date.now();
+        tx.objectStore('sessions').put(
+          {
+            id,
+            name: 'Recovered QA.webm',
+            projectName: 'Recovered QA',
+            mime: 'video/webm',
+            startedAt: now - 5000,
+            updatedAt: now - 2000,
+            status: 'recording',
+            chunkCount: 1,
+            totalBytes: 4096,
+          },
+          id,
+        );
+        const bytes = new Uint8Array(4096);
+        bytes[0] = 0x1a;
+        bytes[1] = 0x45;
+        bytes[2] = 0xdf;
+        bytes[3] = 0xa3;
+        tx.objectStore('chunks').put({ bytes: bytes.buffer, type: 'video/webm' }, `${id}:00000000`);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    }, { id: sessionId });
+
+    const readRecovered = async () => {
+      await page.waitForSelector('.app-shell');
+      for (let i = 0; i < 30; i += 1) {
+        await page.getByRole('button', { name: 'Open recordings library' }).click().catch(() => undefined);
+        const dialog = page.getByRole('dialog', { name: 'Recordings' });
+        const visible = await dialog.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false);
+        if (visible) {
+          const text = await dialog.innerText();
+          if (text.includes('RECOVERED')) return text;
+          await page.getByRole('button', { name: 'Close dialog' }).click().catch(() => undefined);
+        }
+        await page.waitForTimeout(150);
+      }
+      return '';
+    };
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const first = await readRecovered();
+    assert(
+      first.includes('Recovered QA-interrupted.webm'),
+      `Recovered clip should be listed with the interruption marker, saw: ${first.slice(0, 200)}`,
+    );
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const second = await readRecovered();
+    assert(
+      second.includes('Recovered QA-interrupted.webm'),
+      'The stored partial recording should survive a second reload until it is deleted',
+    );
+
+    await page.locator('.rec-row', { hasText: 'RECOVERED' }).first().locator('.icon-btn.danger').click();
+    await page.waitForFunction(() =>
+      !Array.from(document.querySelectorAll('.rec-row')).some((row) => row.textContent?.includes('RECOVERED')),
+    );
+    await page.getByRole('button', { name: 'Close dialog' }).click();
+    await page.waitForTimeout(400);
+    const stored = await page.evaluate(async ({ id }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-recordings', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const session = await new Promise((resolve, reject) => {
+        const request = db.transaction('sessions', 'readonly').objectStore('sessions').get(id);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const keys = await new Promise((resolve, reject) => {
+        const request = db.transaction('chunks', 'readonly').objectStore('chunks').getAllKeys();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return { hasSession: Boolean(session), hasChunk: keys.some((key) => String(key).startsWith(`${id}:`)) };
+    }, { id: sessionId });
+    assert(
+      !stored.hasSession && !stored.hasChunk,
+      `Deleting a recovered clip should drop its stored session and chunks, saw ${JSON.stringify(stored)}`,
+    );
   });
 
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);

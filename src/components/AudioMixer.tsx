@@ -19,7 +19,7 @@ import { StereoMeter, Toggle } from './ui';
 
 function channelTag(input: InputDef, onAir: boolean, soloActive: boolean): string {
   if (input.muted) return input.solo ? 'MUTED · SOLO' : 'MUTED';
-  if (soloActive) return input.solo ? 'SOLO' : 'MUTED · SOLO';
+  if (soloActive) return input.solo ? 'SOLO' : 'CLOSED BY SOLO';
   if (onAir) return 'ON AIR';
   return 'IN MIX';
 }
@@ -35,7 +35,7 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
   const onAir = onAirIds.has(input.id);
   const tag = channelTag(input, onAir, soloActive);
   const liveTag = tag === 'ON AIR';
-  const mutedTag = tag === 'MUTED' || tag === 'MUTED · SOLO';
+  const mutedTag = tag === 'MUTED' || tag === 'MUTED · SOLO' || tag === 'CLOSED BY SOLO';
   const effectivelyMuted = input.muted || (soloActive && !input.solo);
   const accent = typeAccent(input.type);
   const [open, setOpen] = useState(false);
@@ -77,7 +77,7 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
             type="button"
             className={`mix-btn solo-btn ${input.solo ? 'is-on' : ''}`}
             onClick={() => updateInput(input.id, { solo: !input.solo })}
-            title={input.solo ? `Stop soloing ${input.name}` : `Solo ${input.name} (monitor only)`}
+            title={input.solo ? `Stop soloing ${input.name}` : `Solo ${input.name} (closes every other channel on all buses)`}
             aria-label={`Solo ${input.name}`}
             aria-pressed={Boolean(input.solo)}
           >
