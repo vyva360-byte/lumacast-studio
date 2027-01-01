@@ -193,16 +193,19 @@ Base: public `freebuff/lumacast-studio` `1293e0adf10c9b338969a962ef9e3b75db6d4bd
 
 Changes in this continuation:
 
-- **Program audio boundary.** `effectiveFaderGain` now gives Mute priority over Solo. `isSoloEligible` and `hasEligibleSolo` count a solo only for an unmuted channel that has audio and passes Follow Program. `AudioEngine` requires an attached source entry for a solo to count and recalculates the mix when a channel detaches. The mixer labels show the effective state (`SOLO`, `MUTED · SOLO`, `MUTED`).
-- **Recording interruption recovery.** Source tracks bind `ended`; a MediaRecorder error or a source track end flushes the encoder, keeps all collected chunks, marks the clip `INTERRUPTED`, guards against duplicate finalize, and gives every file a unique name. Encoder chunks are appended to the IndexedDB `lumacast-recordings` store; an unfinished session is rebuilt into a `RECOVERED` clip on the next launch.
+- **Program audio boundary.** `effectiveFaderGain` now gives Mute priority over Solo. `isSoloEligible` and `hasEligibleSolo` count a solo only for an unmuted channel that has audio and passes Follow Program. `AudioEngine` requires an attached source entry for a solo to count, recalculates the mix when a channel detaches, and recalculates the whole mix after a channel is attached again. The mixer labels show the effective state (`SOLO`, `MUTED · SOLO`, `CLOSED BY SOLO`, `MUTED`); a channel closed by another channel's solo is no longer mislabelled as muted.
+- **Recording interruption recovery.** The recorder output tracks and live camera, screen and microphone capture stream tracks bind `ended`; a MediaRecorder error or a track end flushes the encoder, keeps all collected chunks, marks the clip `INTERRUPTED`, guards against duplicate finalize, and gives every file a unique name. A second Stop click while the encoder flushes waits for the recorder's own stop event instead of finalizing early. Encoder chunks are appended to the IndexedDB `lumacast-recordings` store; a reload rebuilds an unfinished or interrupted session as a `RECOVERED` clip, and both interrupted and recovered clips keep their stored session and chunks until the user deletes the clip in Recordings (which drops the stored session too).
 
 Managed evidence on AWS Build Box (account 214161650864, `us-east-2`):
 
 - Job `2fadeeb3-f8fa-4f05-b3b2-de56e5e1118f` Success, commit `4a5185019c57b2591b9f688428d46dbe9b7efb8e` / tree `d35b0d67d89da7da18d125d943afa1fe7da4380e`: `npm ci`, typecheck passed, 94/94 unit tests passed (9 files), production Vite build passed.
-- Job `77216689-d35b-4ac1-b1c2-1c0c049f7d1b` Success at the same commit: `npm ci`, Playwright Chromium with system dependencies, production build, and `npm run test:browser` exited 0 (0 page errors, 0 console errors).
+- Jobs `77216689-d35b-4ac1-b1c2-1c0c049f7d1b` and `8c65634c-f407-4433-90b2-d4cd399eda44` Success at the same commit: `npm run test:browser` passed 36 checks with 0 page errors and 0 console errors (Playwright 1.66.1).
+- Job `5be276e4-84d0-45bd-be9a-42450cb4f833` Success, commit `72542be5d5016d428d5896adb647c5828b3beeb9` / tree `18f7e620f7b40f7aa913fb49ead2bdc902012c9f`: `npm ci`, typecheck passed, 9 files / 94 tests passed, production Vite build passed, and browser smoke passed 37 checks with 0 page errors and 0 console errors (new check 37: an interrupted recording kept in browser storage is recovered across reloads and dropped on delete).
+
+Audit pass on the first implementation found and fixed: stale solo gain after a channel is attached again, early finalize on a second Stop click, recovered clips losing their stored chunks on the first reload, ambiguous mixer labels, recovery watching only the recorder's output tracks, and the stored-session filter that dropped recovered sessions.
 
 Not verified for this continuation:
 
-- A browser-level track-end or device-removal fixture on the new recording path (unit tests cover the guard and flush; the browser suite still exercises normal pause, resume and stop only).
+- A browser fixture that ends a real camera, screen or microphone capture track mid-recording (unit tests cover the track-end binding and flush; the browser suite covers stored-session recovery, not a live device track ending).
 - Decoded audio analysis of a recorded WebM (the suite checks meter levels and routing, not the encoded PCM).
 - Real camera, microphone or screen hardware, a real WHIP peer, Firefox or Safari, and a 10-minute show run.
