@@ -186,3 +186,23 @@ Not verified in this environment:
 - A live DOM/network capture of `vmix.com` with REA was not possible here due to missing Chromium system libraries and no root access. The public documentation map above is the full evidence base for competitor behavior.
 - No compatibility testing was done against vMix hardware, software, presets, or NDI/RTMP/SRT endpoints.
 - Feature parity is intentionally limited to what a browser can do safely and legally; the README lists those boundaries for users.
+
+## 8. P0 continuation (2027-01-01, private branch `lumacast/p0-continuation-20270101`)
+
+Base: public `freebuff/lumacast-studio` `1293e0adf10c9b338969a962ef9e3b75db6d4bdb` / tree `d562ef4368bc30d0940caae461e6c3fae33b5992`. The Gitea `lumacast/creator-edit-recovery-20270101` candidate `2a7bb976b57ded4d9a48d55f5eb02ccd81bdb11b` has a separate root and no merge base with this branch; it is preserved on Gitea and is not merged here. The earlier local candidates `fbe72f42`, `0e5278b`, `26625ada` and the ZIP/patch hashes were not present in any fetched GitHub or Gitea ref. See `C:\agent-sync\reports\lumacast-20270101\LINEAGE.md`.
+
+Changes in this continuation:
+
+- **Program audio boundary.** `effectiveFaderGain` now gives Mute priority over Solo. `isSoloEligible` and `hasEligibleSolo` count a solo only for an unmuted channel that has audio and passes Follow Program. `AudioEngine` requires an attached source entry for a solo to count and recalculates the mix when a channel detaches. The mixer labels show the effective state (`SOLO`, `MUTED · SOLO`, `MUTED`).
+- **Recording interruption recovery.** Source tracks bind `ended`; a MediaRecorder error or a source track end flushes the encoder, keeps all collected chunks, marks the clip `INTERRUPTED`, guards against duplicate finalize, and gives every file a unique name. Encoder chunks are appended to the IndexedDB `lumacast-recordings` store; an unfinished session is rebuilt into a `RECOVERED` clip on the next launch.
+
+Managed evidence on AWS Build Box (account 214161650864, `us-east-2`):
+
+- Job `2fadeeb3-f8fa-4f05-b3b2-de56e5e1118f` Success, commit `4a5185019c57b2591b9f688428d46dbe9b7efb8e` / tree `d35b0d67d89da7da18d125d943afa1fe7da4380e`: `npm ci`, typecheck passed, 94/94 unit tests passed (9 files), production Vite build passed.
+- Job `77216689-d35b-4ac1-b1c2-1c0c049f7d1b` Success at the same commit: `npm ci`, Playwright Chromium with system dependencies, production build, and `npm run test:browser` exited 0 (0 page errors, 0 console errors).
+
+Not verified for this continuation:
+
+- A browser-level track-end or device-removal fixture on the new recording path (unit tests cover the guard and flush; the browser suite still exercises normal pause, resume and stop only).
+- Decoded audio analysis of a recorded WebM (the suite checks meter levels and routing, not the encoded PCM).
+- Real camera, microphone or screen hardware, a real WHIP peer, Firefox or Safari, and a 10-minute show run.
