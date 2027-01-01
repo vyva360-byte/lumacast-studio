@@ -3,6 +3,7 @@ import {
   dbToGain,
   effectiveFaderGain,
   gateEnvelope,
+  hasEligibleSolo,
   resolveAudioBuses,
   resolveChannelAudio,
   resolveMasterLimiter,
@@ -403,14 +404,13 @@ export class AudioEngine {
       const state = this.lastState;
       const source = state.project.inputs.find((item) => item.id === id) ?? input;
       if (source) {
-        const channels = state.project.inputs.filter((item) => item.hasAudio);
-        const soloActive = channels.some((item) => item.solo);
+        const soloActive = this.soloActiveFor(state);
         this.applyChannelState(entry, source, state, ctx.currentTime, soloActive, collectOnAirIds(state.project));
       }
     }
   }
 
-  private detachEntry(id: string, removePending = true): void {
+  private detachEntry(id: string, removePending = true, recompute = true): void {
     if (removePending) this.pending.delete(id);
     const entry = this.entries.get(id);
     if (!entry) return;
@@ -452,6 +452,9 @@ export class AudioEngine {
     }
     this.entries.delete(id);
     this.smooth.delete(id);
+    // A detached channel can no longer hold solo, so recalculate the gain of every remaining
+    // channel right away instead of waiting for the next project edit.
+    if (recompute && this.ctx && this.lastState) this.updateMix(this.lastState);
   }
 
   detachInput(id: string): void {
@@ -459,9 +462,26 @@ export class AudioEngine {
   }
 
   clearInputs(): void {
-    for (const id of [...this.entries.keys()]) this.detachEntry(id, false);
+    for (const id of [...this.entries.keys()]) this.detachEntry(id, false, false);
     this.pending.clear();
     this.smooth.clear();
+    if (this.ctx && this.lastState) this.updateMix(this.lastState);
+  }
+
+  /**
+   * A solo only counts when its channel is attached to a source, unmuted and (with Follow Program)
+   * on the air. Muted or detached solos must not silence the rest of the mix.
+   */
+  private soloActiveFor(state: StudioState): boolean {
+    const attached = (id: string) => {
+      const entry = this.entries.get(id);
+      return Boolean(entry && entry.sourceNode);
+    };
+    return hasEligibleSolo(state.project.inputs, {
+      autoFollow: state.project.settings.autoFollow,
+      onAir: collectOnAirIds(state.project),
+      isAttached: attached,
+    });
   }
 
   updateMix(state: StudioState): void {
@@ -482,7 +502,7 @@ export class AudioEngine {
     this.updateCue(buses.headphoneCue);
 
     const channels = project.inputs.filter((i) => i.hasAudio);
-    const soloActive = channels.some((i) => i.solo);
+    const soloActive = this.soloActiveFor(state);
     const onAir = collectOnAirIds(project);
 
     for (const input of channels) {

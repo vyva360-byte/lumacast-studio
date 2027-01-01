@@ -160,6 +160,33 @@ export function gateEnvelope(current: number, levelDb: number, gate: ChannelGate
   return Math.min(1, Math.max(0, cur + (target - cur) * coef));
 }
 
+export interface SoloCheckOptions {
+  autoFollow: boolean;
+  onAir: { has(id: string): boolean };
+  /** Channels with an attached audio source. A detached or unloaded channel never holds solo. */
+  isAttached?: (id: string) => boolean;
+}
+
+/**
+ * True when a soloed channel can be heard on its own: it has audio, is not muted and passes
+ * Follow Program. A muted or off-Program solo button must not close the rest of the mix.
+ */
+export function isSoloEligible(
+  input: Pick<InputDef, 'hasAudio' | 'muted' | 'solo'>,
+  autoFollow: boolean,
+  onAir: boolean,
+): boolean {
+  return Boolean(input.solo) && input.hasAudio && !input.muted && (!autoFollow || onAir);
+}
+
+/** True when at least one soloed channel is eligible to be heard. */
+export function hasEligibleSolo(inputs: readonly InputDef[], options: SoloCheckOptions): boolean {
+  const isAttached = options.isAttached ?? (() => true);
+  return inputs.some(
+    (input) => isAttached(input.id) && isSoloEligible(input, options.autoFollow, options.onAir.has(input.id)),
+  );
+}
+
 /** Effective channel fader gain after mute, solo and Follow Program. Applies to every bus send. */
 export function effectiveFaderGain(opts: {
   volume: number;
@@ -170,11 +197,10 @@ export function effectiveFaderGain(opts: {
   onAir: boolean;
 }): number {
   let gain = clampNumber(opts.volume, 1, 0, 1);
-  if (opts.soloActive) {
-    if (!opts.solo) gain = 0;
-  } else if (opts.muted) {
-    gain = 0;
-  }
+  // Mute always wins, even on a soloed channel. Solo only closes the channels that are not soloed.
+  if (opts.muted) gain = 0;
+  else if (opts.soloActive && !opts.solo) gain = 0;
+  // Follow Program closes a soloed channel that is off the air.
   if (opts.autoFollow && !opts.onAir) gain = 0;
   return Math.max(SILENT_GAIN, gain);
 }

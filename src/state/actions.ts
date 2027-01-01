@@ -14,6 +14,29 @@ import {
   restartClipPlayback,
 } from '../lib/media';
 import { cleanProjectReferences, parseProjectFile, serializeProject } from '../lib/project';
+import {
+  addRecordingChunk,
+  bindTrackEnded,
+  createRecordingGuard,
+  finalizeRecordingGuard,
+  flushRecorder,
+  interruptedFileName,
+  pauseRecordingGuard,
+  recordingFileName,
+  resumeRecordingGuard,
+  type RecordingEndReason,
+  type RecordingGuardState,
+  type TrackEndedBinding,
+} from '../lib/recordingRecovery';
+import {
+  appendStoredChunk,
+  createStoredSession,
+  discardStoredSession,
+  listRecoverableStoredSessions,
+  markStoredSession,
+  readStoredRecordingBlob,
+  recordingStorageAvailable,
+} from '../lib/recordingStore';
 import { downloadBlob, safeFileName, uid } from '../lib/utils';
 import { makeDemoInput, makeTitleInput } from './seed';
 import { useStudio } from './store';
@@ -46,6 +69,9 @@ export function bootstrapStudio(): void {
       event.returnValue = '';
     }
   });
+
+  // Recover any recording that a reload or crash left unfinished in browser storage.
+  void recoverStoredRecordings();
 }
 
 // -------------------------------------------------------------------- helpers
@@ -760,12 +786,30 @@ export function resetToDemoProject(): void {
 // ------------------------------------------------------------------ recording
 
 let mediaRecorder: MediaRecorder | null = null;
-let recordChunks: Blob[] = [];
-let recordStartedAt = 0;
-let recordPausedAt: number | null = null;
+let recordGuard: RecordingGuardState | null = null;
+let recordEndReason: RecordingEndReason | null = null;
 let recordStream: MediaStream | null = null;
 let recordMime = 'video/webm';
 let recordProjectName = 'recording';
+let recordSessionId: string | null = null;
+let recordChunkSeq = 0;
+let recordTrackBindings: TrackEndedBinding[] = [];
+let recordPersistChain: Promise<void> = Promise.resolve();
+let recordStorageWarned = false;
+
+function warnRecordStorageOnce(): void {
+  if (recordStorageWarned) return;
+  recordStorageWarned = true;
+  toast('Crash backup for recordings is unavailable. Recording still works in this tab.', 'warn');
+}
+
+function persistChunk(sessionId: string, sequence: number, chunk: Blob): void {
+  if (!recordingStorageAvailable()) return;
+  recordPersistChain = recordPersistChain
+    .then(() => appendStoredChunk(sessionId, sequence, chunk))
+    .then(() => undefined)
+    .catch(warnRecordStorageOnce);
+}
 
 function pickRecorderMime(): string {
   const candidates = [
@@ -809,32 +853,78 @@ export function startRecording(): void {
     } catch {
       recorder = new MediaRecorder(mixed);
     }
+    const startedAt = Date.now();
+    const guard = createRecordingGuard(startedAt);
+    const sessionId = uid('rec');
     mediaRecorder = recorder;
+    recordGuard = guard;
+    recordEndReason = null;
     recordStream = mixed;
-    recordChunks = [];
-    recordStartedAt = Date.now();
-    recordPausedAt = null;
+    recordChunkSeq = 0;
     recordMime = recorder.mimeType || mime || 'video/webm';
     recordProjectName = state.project.name || 'recording';
+    recordSessionId = sessionId;
+    recordPersistChain = Promise.resolve();
+
+    // Bind source tracks before the first chunk so a device removal or stopped capture is
+    // reported as an interruption and keeps the recoverable part of the file.
+    recordTrackBindings = tracks.map((track) =>
+      bindTrackEnded(track, () => handleRecordingInterruption('track-ended')),
+    );
+
+    if (recordingStorageAvailable()) {
+      const sessionInput = {
+        id: sessionId,
+        name: recordingFileName(recordProjectName, recordMime, startedAt, sessionId),
+        projectName: recordProjectName,
+        mime: recordMime,
+        startedAt,
+      };
+      recordPersistChain = recordPersistChain
+        .then(() => createStoredSession(sessionInput))
+        .then(() => undefined)
+        .catch(warnRecordStorageOnce);
+    }
 
     recorder.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) recordChunks.push(event.data);
+      if (!recordGuard || !addRecordingChunk(recordGuard, event.data)) return;
+      const sequence = recordChunkSeq;
+      recordChunkSeq += 1;
+      persistChunk(sessionId, sequence, event.data);
     };
-    recorder.onerror = () => {
-      toast('The recorder stopped because of a media error.', 'error');
-      finalizeRecording(false);
-    };
-    recorder.onstop = () => finalizeRecording(true);
+    recorder.onerror = () => handleRecordingInterruption('error');
+    recorder.onstop = () => finalizeRecording(recordEndReason ?? 'stop');
     recorder.start(1000);
-    useStudio.getState().setRecord({ status: 'recording', startedAt: recordStartedAt, paused: false, pausedAt: null });
+    useStudio.getState().setRecord({ status: 'recording', startedAt, paused: false, pausedAt: null });
     toast('Recording started — Program video and the master mix are being captured.', 'success');
   } catch (err) {
     cleanupRecordStream();
+    recordGuard = null;
+    recordEndReason = null;
+    recordSessionId = null;
     toast(`Could not start recording: ${humanError(err)}`, 'error');
   }
 }
 
+/** Stops a failing or ended recording after flushing the encoder, keeping every collected chunk. */
+function handleRecordingInterruption(reason: RecordingEndReason): void {
+  if (!mediaRecorder || !recordGuard || recordGuard.finalized) return;
+  if (!recordEndReason) recordEndReason = reason;
+  const recorder = mediaRecorder;
+  if (reason === 'track-ended') {
+    toast('A recording source ended. The recoverable part of the recording is being saved.', 'warn');
+  } else {
+    toast('The recorder reported a media error. The recoverable part of the recording is being saved.', 'error');
+  }
+  // Wait for the encoder flush so the final data chunk is included before finalizing.
+  void flushRecorder(recorder, 400).then(() => {
+    if (recordGuard && !recordGuard.finalized) finalizeRecording(recordEndReason ?? reason);
+  });
+}
+
 function cleanupRecordStream(): void {
+  for (const binding of recordTrackBindings) binding.detach();
+  recordTrackBindings = [];
   if (recordStream) {
     recordStream.getTracks().forEach((track) => {
       try {
@@ -848,30 +938,32 @@ function cleanupRecordStream(): void {
   mediaRecorder = null;
 }
 
-function finalizeRecording(save: boolean): void {
-  const chunks = recordChunks;
+function finalizeRecording(reason: RecordingEndReason): void {
+  const guard = recordGuard;
+  if (!guard) return;
   const mime = recordMime;
-  const startedAt = recordStartedAt;
   const projectName = recordProjectName;
-  const activeEnd = recordPausedAt ?? Date.now();
-  mediaRecorder = null;
-  recordChunks = [];
-  recordPausedAt = null;
+  const sessionId = recordSessionId;
+  const outcome = finalizeRecordingGuard(guard, reason, Date.now(), mime);
+  if (outcome.status === 'duplicate') return;
   cleanupRecordStream();
+  recordGuard = null;
+  recordEndReason = null;
+  recordSessionId = null;
   useStudio.getState().setRecord({ status: 'idle', startedAt: null, paused: false, pausedAt: null });
-  if (!save || chunks.length === 0) {
-    if (save) toast('Recording produced no data.', 'warn');
+  if (outcome.status === 'empty') {
+    if (sessionId) {
+      recordPersistChain = recordPersistChain
+        .then(() => discardStoredSession(sessionId))
+        .catch(() => undefined);
+    }
+    if (outcome.interrupted) toast('The recording stopped before any data was saved.', 'warn');
+    else toast('Recording produced no data.', 'warn');
     return;
   }
-  const blob = new Blob(chunks, { type: mime.split(';')[0] || 'video/webm' });
-  if (blob.size === 0) {
-    toast('Recording produced an empty file.', 'warn');
-    return;
-  }
-  const duration = Math.max(0.1, (activeEnd - startedAt) / 1000);
-  const extension = mime.includes('mp4') ? 'mp4' : 'webm';
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const name = `${safeFileName(projectName)}-${stamp}.${extension}`;
+  const { blob, durationSec, interrupted } = outcome;
+  const baseName = recordingFileName(projectName, mime, Date.now(), uid('rec'));
+  const name = interrupted ? interruptedFileName(baseName) : baseName;
   const url = URL.createObjectURL(blob);
   const clip: RecordingClip = {
     id: uid('rec'),
@@ -879,41 +971,53 @@ function finalizeRecording(save: boolean): void {
     url,
     blob,
     size: blob.size,
-    duration,
+    duration: durationSec,
     createdAt: Date.now(),
     mime: blob.type,
+    ...(interrupted ? { interrupted: true } : {}),
   };
   useStudio.getState().addRecording(clip);
   downloadBlob(blob, name);
-  toast('Recording saved. The file downloaded and is available in Recordings.', 'success');
+  if (sessionId) {
+    const descriptor = { status: 'complete' as const, durationSec, name, mime: blob.type };
+    recordPersistChain = recordPersistChain
+      .then(() => markStoredSession(sessionId, descriptor, true))
+      .catch(() => undefined);
+  }
+  if (interrupted) {
+    toast('Recording was interrupted. The recoverable file downloaded and stays listed in Recordings.', 'warn');
+  } else {
+    toast('Recording saved. The file downloaded and is available in Recordings.', 'success');
+  }
 }
 
 export function stopRecording(): void {
+  if (recordEndReason === null) recordEndReason = 'stop';
   const recorder = mediaRecorder;
-  if (!recorder) return;
-  if (recorder.state !== 'inactive') {
+  if (recorder && recorder.state !== 'inactive') {
     try {
       recorder.stop();
     } catch {
-      finalizeRecording(false);
+      finalizeRecording(recordEndReason ?? 'stop');
     }
   } else {
-    finalizeRecording(false);
+    finalizeRecording(recordEndReason ?? 'stop');
   }
 }
 
 /** Pauses the active recording without closing the file. */
 export function pauseRecording(): void {
   const recorder = mediaRecorder;
-  if (!recorder || recorder.state !== 'recording') return;
+  const guard = recordGuard;
+  if (!recorder || !guard || recorder.state !== 'recording') return;
   try {
     recorder.pause();
   } catch {
     toast('Could not pause the recording.', 'error');
     return;
   }
-  const pausedAt = Date.now();
-  recordPausedAt = pausedAt;
+  const pausedAt = pauseRecordingGuard(guard, Date.now());
+  if (pausedAt === null) return;
   useStudio.getState().setRecord({ paused: true, pausedAt });
   toast('Recording paused. Resume from the footer or Recordings when ready.', 'info');
 }
@@ -921,20 +1025,16 @@ export function pauseRecording(): void {
 /** Resumes a paused recording into the same file. */
 export function resumeRecording(): void {
   const recorder = mediaRecorder;
-  if (!recorder || recorder.state !== 'paused') return;
-  const state = useStudio.getState().record;
+  const guard = recordGuard;
+  if (!recorder || !guard || recorder.state !== 'paused') return;
   try {
     recorder.resume();
   } catch {
     toast('Could not resume the recording.', 'error');
     return;
   }
-  const now = Date.now();
-  const pausedAt = state.pausedAt ?? recordPausedAt ?? now;
-  // Shift the start time so the timer and clip duration leave out time spent paused.
-  recordStartedAt += Math.max(0, now - pausedAt);
-  recordPausedAt = null;
-  useStudio.getState().setRecord({ startedAt: recordStartedAt, paused: false, pausedAt: null });
+  resumeRecordingGuard(guard, Date.now());
+  useStudio.getState().setRecord({ startedAt: guard.startedAt, paused: false, pausedAt: null });
   toast('Recording resumed.', 'info');
 }
 
@@ -984,6 +1084,55 @@ export async function addRecordingAsInput(clip: RecordingClip): Promise<void> {
   } catch (err) {
           useStudio.getState().updateInput(input.id, { loadError: true }, false);
     toast(`Could not load the recording: ${humanError(err)}`, 'error');
+  }
+}
+
+/** Loads interrupted recordings that a reload or crash left in browser storage. */
+export async function recoverStoredRecordings(): Promise<void> {
+  if (!recordingStorageAvailable()) return;
+  let sessions: Awaited<ReturnType<typeof listRecoverableStoredSessions>>;
+  try {
+    sessions = await listRecoverableStoredSessions();
+  } catch {
+    return;
+  }
+  let recovered = 0;
+  for (const session of sessions) {
+    if (session.id === recordSessionId) continue;
+    try {
+      const blob = await readStoredRecordingBlob(session);
+      if (!blob) {
+        await discardStoredSession(session.id).catch(() => undefined);
+        continue;
+      }
+      const duration = session.durationSec && session.durationSec > 0
+        ? session.durationSec
+        : Math.max(0.1, (session.updatedAt - session.startedAt) / 1000);
+      const name = interruptedFileName(session.name.replace(/-interrupted(\.[a-z0-9]+)$/i, '$1'));
+      const clip: RecordingClip = {
+        id: uid('rec'),
+        name,
+        url: URL.createObjectURL(blob),
+        blob,
+        size: blob.size,
+        duration,
+        createdAt: Date.now(),
+        mime: blob.type || session.mime.split(';')[0] || 'video/webm',
+        interrupted: true,
+        recovered: true,
+      };
+      useStudio.getState().addRecording(clip);
+      await markStoredSession(session.id, { status: 'recovered' }, true);
+      recovered += 1;
+    } catch {
+      // Keep the stored session for a later retry instead of deleting recoverable media.
+    }
+  }
+  if (recovered > 0) {
+    toast(
+      `Recovered ${recovered} interrupted ${recovered === 1 ? 'recording' : 'recordings'} from browser storage. Open Recordings to download or reuse.`,
+      'info',
+    );
   }
 }
 

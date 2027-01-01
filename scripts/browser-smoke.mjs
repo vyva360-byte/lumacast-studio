@@ -1798,6 +1798,40 @@ async function main() {
     const afterSolo = await meterWindow(probeMeter, 700);
     assert(afterSolo.avg > 0.15, `Stopping Solo should reopen the other audio channel (${windowText(afterSolo)})`);
 
+    // Mute wins over Solo: a muted soloed pad stays silent and no longer closes the other channel.
+    const mutePad = channel.getByRole('button', { name: 'Mute Control Room Pad' });
+    await soloPad.click();
+    await page.waitForTimeout(900);
+    await mutePad.click();
+    await page.waitForTimeout(1600);
+    const padMutedSolo = await meterWindow(padMeter, 700);
+    assert(padMutedSolo.avg < 0.05, `A muted soloed pad should stay silent (${windowText(padMutedSolo)})`);
+    const probeAfterMutedSolo = await meterWindow(probeMeter, 700);
+    assert(
+      probeAfterMutedSolo.avg > 0.15,
+      `A muted solo should not close the other audio channel (${windowText(probeAfterMutedSolo)})`,
+    );
+    assert(
+      (await channel.locator('.mix-state').innerText()).trim() === 'MUTED · SOLO',
+      'Mixer should label a muted solo channel as MUTED · SOLO',
+    );
+    await mutePad.click();
+    await page.waitForTimeout(1100);
+    const padAfterUnmuteSolo = await meterWindow(padMeter, 700);
+    assert(
+      padAfterUnmuteSolo.avg > 0.2,
+      `Unmuting the soloed pad should bring the pad back (${windowText(padAfterUnmuteSolo)})`,
+    );
+    const probeUnderSolo = await meterWindow(probeMeter, 700);
+    assert(
+      probeUnderSolo.avg < 0.05,
+      `An unmuted pad solo should close the other channel again (${windowText(probeUnderSolo)})`,
+    );
+    await soloPad.click();
+    await page.waitForTimeout(1000);
+    const probeRestored = await meterWindow(probeMeter, 700);
+    assert(probeRestored.avg > 0.15, `Stopping the pad solo should reopen the other channel (${windowText(probeRestored)})`);
+
     // Reset channel returns a boosted EQ, +12 dB gain trim and Bus B send to their defaults.
     const probeLow = probe.getByLabel('EQ Probe EQ low');
     const probeGain = probe.getByLabel('EQ Probe gain trim');

@@ -4,6 +4,7 @@ import { audioEngine } from '../audio/AudioEngine';
 import {
   defaultMasterLimiter,
   hasChannelProcessing,
+  hasEligibleSolo,
   resolveAudioBuses,
   resolveChannelAudio,
   resolveMasterLimiter,
@@ -17,8 +18,8 @@ import { TypeIcon, typeAccent, typeLabel } from './inputMeta';
 import { StereoMeter, Toggle } from './ui';
 
 function channelTag(input: InputDef, onAir: boolean, soloActive: boolean): string {
+  if (input.muted) return input.solo ? 'MUTED · SOLO' : 'MUTED';
   if (soloActive) return input.solo ? 'SOLO' : 'MUTED · SOLO';
-  if (input.muted) return 'MUTED';
   if (onAir) return 'ON AIR';
   return 'IN MIX';
 }
@@ -27,17 +28,21 @@ function MixerChannel({ input, project }: { input: InputDef; project: Project })
   const setSelectedId = useStudio((s) => s.setSelectedId);
   const setRightTab = useStudio((s) => s.setRightTab);
   const onAirIds = useMemo(() => collectOnAirIds(project), [project]);
-  const soloActive = project.inputs.some((item) => item.hasAudio && item.solo);
+  const soloActive = hasEligibleSolo(project.inputs, {
+    autoFollow: project.settings.autoFollow,
+    onAir: onAirIds,
+  });
   const onAir = onAirIds.has(input.id);
   const tag = channelTag(input, onAir, soloActive);
   const liveTag = tag === 'ON AIR';
   const mutedTag = tag === 'MUTED' || tag === 'MUTED · SOLO';
+  const effectivelyMuted = input.muted || (soloActive && !input.solo);
   const accent = typeAccent(input.type);
   const [open, setOpen] = useState(false);
   const processing = hasChannelProcessing(resolveChannelAudio(input));
 
   return (
-    <div className={`mix-channel ${onAir ? 'is-onair' : ''} ${input.muted && !input.solo ? 'is-muted' : ''}`}>
+    <div className={`mix-channel ${onAir ? 'is-onair' : ''} ${effectivelyMuted ? 'is-muted' : ''}`}>
       <div className="mix-channel-head">
         <button
           type="button"

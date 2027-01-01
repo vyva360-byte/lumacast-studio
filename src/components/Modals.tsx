@@ -872,7 +872,14 @@ function RecordingsModal() {
                 <Film size={16} />
               </span>
               <div className="rec-row-copy">
-                <strong title={clip.name}>{clip.name}</strong>
+                <strong title={clip.name}>
+                  {clip.interrupted && (
+                    <span className="chip" style={{ marginRight: 6 }} title={clip.recovered ? 'Rebuilt from browser storage after a reload or crash' : 'The recording stopped on an error or a source track ended'}>
+                      {clip.recovered ? 'RECOVERED' : 'INTERRUPTED'}
+                    </span>
+                  )}
+                  {clip.name}
+                </strong>
                 <span className="mono">
                   {formatClock(clip.duration)} · {formatBytes(clip.size)} · {clip.mime.includes('mp4') ? 'MP4' : 'WebM'}
                 </span>
@@ -894,8 +901,8 @@ function RecordingsModal() {
       )}
 
       <p className="pane-footnote">
-        Files download automatically when you stop recording. “Use as input” loads a capture back into the studio so you can
-        replay it in your production.
+        Files download automatically when you stop recording. Interrupted recordings keep their recoverable part and are
+        marked in this list. “Use as input” loads a capture back into the studio so you can replay it in your production.
       </p>
     </ModalShell>
   );

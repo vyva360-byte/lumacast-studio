@@ -241,6 +241,10 @@ export interface RecordingClip {
   duration: number;
   createdAt: number;
   mime: string;
+  /** True when the recorder stopped on an error or a source track ended before a manual stop. */
+  interrupted?: boolean;
+  /** True when the clip was rebuilt from browser storage after a reload or crash. */
+  recovered?: boolean;
 }
 
 export interface ReplayClipMeta {

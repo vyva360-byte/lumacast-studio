@@ -10,6 +10,8 @@ import {
   effectiveFaderGain,
   gateEnvelope,
   hasChannelProcessing,
+  hasEligibleSolo,
+  isSoloEligible,
   isDefaultMasterLimiter,
   normalizeAudioBuses,
   normalizeChannelAudio,
@@ -19,7 +21,7 @@ import {
   resolveMasterLimiter,
   rmsToDb,
 } from './audio';
-import type { ChannelAudio } from '../types';
+import type { ChannelAudio, InputDef } from '../types';
 
 describe('channel audio defaults and normalization', () => {
   it('uses neutral defaults when a channel has no audio field', () => {
@@ -185,11 +187,58 @@ describe('effective fader gain', () => {
     expect(effectiveFaderGain({ ...base, volume: 4 })).toBe(1);
     expect(effectiveFaderGain({ ...base, volume: -1 })).toBe(SILENT_GAIN);
     expect(effectiveFaderGain({ ...base, muted: true })).toBe(SILENT_GAIN);
-    expect(effectiveFaderGain({ ...base, muted: true, solo: true, soloActive: true })).toBe(0.8);
+    // Mute wins over Solo: a muted channel never reaches the Master mix, Record, Stream or cue.
+    expect(effectiveFaderGain({ ...base, muted: true, solo: true, soloActive: true })).toBe(SILENT_GAIN);
     expect(effectiveFaderGain({ ...base, soloActive: true })).toBe(SILENT_GAIN);
+    expect(effectiveFaderGain({ ...base, solo: true, soloActive: true })).toBe(0.8);
     expect(effectiveFaderGain({ ...base, autoFollow: true })).toBe(SILENT_GAIN);
     expect(effectiveFaderGain({ ...base, autoFollow: true, onAir: true })).toBe(0.8);
     // Follow Program still closes a soloed channel that is not on air.
     expect(effectiveFaderGain({ ...base, solo: true, soloActive: true, autoFollow: true, onAir: false })).toBe(SILENT_GAIN);
+  });
+});
+
+describe('solo eligibility boundary', () => {
+  const channel = (over: Partial<InputDef> = {}): InputDef => ({
+    id: 'ch',
+    type: 'audio',
+    name: 'Channel',
+    hasAudio: true,
+    volume: 0.8,
+    muted: false,
+    solo: false,
+    ...over,
+  });
+  const onAirOf = (ids: string[]) => new Set(ids);
+
+  it('requires audio, an unmuted channel, a solo button and Follow Program on-air when enabled', () => {
+    expect(isSoloEligible(channel({ solo: true }), false, false)).toBe(true);
+    expect(isSoloEligible(channel({ solo: true }), true, false)).toBe(false);
+    expect(isSoloEligible(channel({ solo: true }), true, true)).toBe(true);
+    expect(isSoloEligible(channel({ solo: true, muted: true }), false, true)).toBe(false);
+    expect(isSoloEligible(channel({ solo: true, hasAudio: false }), false, true)).toBe(false);
+    expect(isSoloEligible(channel({ solo: false }), false, true)).toBe(false);
+  });
+
+  it('ignores a muted solo button so the rest of the mix keeps playing', () => {
+    const inputs = [channel({ id: 'pad', solo: true, muted: true }), channel({ id: 'clip' })];
+    expect(hasEligibleSolo(inputs, { autoFollow: false, onAir: onAirOf(['clip']) })).toBe(false);
+    const soloActive = hasEligibleSolo(inputs, { autoFollow: false, onAir: onAirOf(['clip']) });
+    expect(effectiveFaderGain({ volume: 0.8, muted: true, solo: true, soloActive, autoFollow: false, onAir: false })).toBe(SILENT_GAIN);
+    expect(effectiveFaderGain({ volume: 0.8, muted: false, solo: false, soloActive, autoFollow: false, onAir: true })).toBe(0.8);
+  });
+
+  it('ignores an off-Program solo when Follow Program is on', () => {
+    const inputs = [channel({ id: 'pad', solo: true }), channel({ id: 'clip' })];
+    const onAir = onAirOf(['clip']);
+    expect(hasEligibleSolo(inputs, { autoFollow: true, onAir })).toBe(false);
+    expect(hasEligibleSolo(inputs, { autoFollow: false, onAir })).toBe(true);
+  });
+
+  it('never lets a detached or unloaded channel hold solo', () => {
+    const inputs = [channel({ id: 'pad', solo: true }), channel({ id: 'clip' })];
+    const onAir = onAirOf(['pad']);
+    expect(hasEligibleSolo(inputs, { autoFollow: false, onAir, isAttached: (id) => id !== 'pad' })).toBe(false);
+    expect(hasEligibleSolo(inputs, { autoFollow: false, onAir })).toBe(true);
   });
 });
