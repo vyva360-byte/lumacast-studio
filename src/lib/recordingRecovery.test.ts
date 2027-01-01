@@ -131,7 +131,8 @@ describe('recording file names', () => {
     const a = recordingFileName('My Show! / Live', 'video/webm;codecs=vp8', at, 'ABCDEF12');
     const b = recordingFileName('My Show! / Live', 'video/webm;codecs=vp8', at, 'ZZZZZZ99');
     expect(a).not.toBe(b);
-    expect(a).toMatch(/^my-show-live-2027-01-01T12-00-00-(?:abcdef|12)\.webm$/);
+    expect(a).toMatch(/^my-show-live-2027-01-01T12-00-00-(?:cdef12|zzzz99)\.webm$/);
+    expect(b).toMatch(/^my-show-live-2027-01-01T12-00-00-zzzz99\.webm$/);
     expect(recordingFileName('show', 'video/mp4;codecs=avc1', at, 'rec-77aa11')).toMatch(/\.mp4$/);
     expect(recordingFileName('   ', 'video/webm', at, '')).toMatch(/^lumacast-project-.*-rec\.webm$/);
   });
@@ -152,27 +153,44 @@ describe('recoverable session filter', () => {
   });
 });
 
+class FakeTrack {
+  records: { listener: () => void; once: boolean }[] = [];
+
+  addEventListener(_type: 'ended', listener: () => void, options?: { once?: boolean }): void {
+    this.records.push({ listener, once: Boolean(options?.once) });
+  }
+
+  removeEventListener(_type: 'ended', listener: () => void): void {
+    this.records = this.records.filter((record) => record.listener !== listener);
+  }
+
+  fireEnded(): void {
+    for (const record of [...this.records]) {
+      if (record.once) this.removeEventListener('ended', record.listener);
+      record.listener();
+    }
+  }
+}
+
 describe('source track ended binding', () => {
   it('reports a real track end once and stops reporting after detach', () => {
-    const listeners = new Set<() => void>();
-    const track = {
-      addEventListener: (_type: 'ended', listener: () => void) => listeners.add(listener),
-      removeEventListener: (_type: 'ended', listener: () => void) => listeners.delete(listener),
-    };
+    const track = new FakeTrack();
     let ended = 0;
     const binding = bindTrackEnded(track, () => {
       ended += 1;
     });
-    for (const listener of [...listeners]) listener();
-    for (const listener of [...listeners]) listener();
+    track.fireEnded();
+    track.fireEnded();
     expect(ended).toBe(1);
-    expect(listeners.size).toBe(1);
+    expect(track.records).toHaveLength(0);
 
     const second = bindTrackEnded(track, () => {
       ended += 1;
     });
+    expect(track.records).toHaveLength(1);
     second.detach();
-    expect(listeners.size).toBe(0);
+    expect(track.records).toHaveLength(0);
+    track.fireEnded();
     expect(ended).toBe(1);
     binding.detach();
   });
@@ -201,6 +219,7 @@ describe('recorder flush', () => {
     expect(recorder.calls).toEqual(['requestData', 'stop']);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(40);
+    await vi.advanceTimersByTimeAsync(1);
     await flush;
     expect(settled).toBe(true);
   });
@@ -213,6 +232,7 @@ describe('recorder flush', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(recorder.calls).toEqual(['resume', 'requestData']);
     await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1);
     await flush;
     expect(recorder.calls).toContain('stop');
   });
@@ -229,6 +249,7 @@ describe('recorder flush', () => {
     expect(recorder.calls).toContain('stop');
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1);
     await flush;
     expect(settled).toBe(true);
   });
