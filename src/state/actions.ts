@@ -1139,6 +1139,8 @@ export async function recoverStoredRecordings(): Promise<void> {
   }
   let recovered = 0;
   for (const session of sessions) {
+    // Creator export sessions recover in the Creator panel with interrupted provenance.
+    if (session.id.startsWith('creator-')) continue;
     if (session.id === recordSessionId || recoveredSessionIds.has(session.id)) continue;
     try {
       const blob = await readStoredRecordingBlob(session);
