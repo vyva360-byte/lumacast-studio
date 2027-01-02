@@ -37,6 +37,8 @@ describe('caption parsing and serialization', () => {
     expect(parseSrt('not a caption file')).toEqual([]);
     expect(parseTimestamp('00:99,000')).toBeNull();
     expect(formatTimestamp(3661.5, true)).toBe('01:01:01.500');
+    expect(formatTimestamp(59.9996, true)).toBe('00:01:00.000');
+    expect(formatTimestamp(59.9996)).toBe('00:01:00,000');
     expect(isLanguageTag('es')).toBe(true);
     expect(isLanguageTag('english')).toBe(false);
   });

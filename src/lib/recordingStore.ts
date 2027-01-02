@@ -8,6 +8,16 @@ import { isRecoverableRecording } from './recordingRecovery';
 
 export type StoredRecordingStatus = 'recording' | 'interrupted' | 'complete' | 'recovered';
 
+/** Project metadata kept with a creator export so a recovered receipt does not invent it. */
+export interface StoredCreatorMeta {
+  fps: number;
+  clipCount: number;
+  captionCueCount: number;
+  captionLanguages: string[];
+  activeCaptionLanguage: string;
+  expectedDurationSeconds: number;
+}
+
 export interface StoredRecordingSession {
   id: string;
   name: string;
@@ -19,6 +29,7 @@ export interface StoredRecordingSession {
   chunkCount: number;
   totalBytes: number;
   durationSec?: number;
+  creator?: StoredCreatorMeta;
 }
 
 export interface NewStoredRecordingSession {
@@ -27,6 +38,7 @@ export interface NewStoredRecordingSession {
   projectName: string;
   mime: string;
   startedAt: number;
+  creator?: StoredCreatorMeta;
 }
 
 const DB_NAME = 'lumacast-recordings';

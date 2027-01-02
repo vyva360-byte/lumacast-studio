@@ -2658,7 +2658,133 @@ async function main() {
     assert(analysis.rms > 0.001, `Decoded audio RMS too low (${analysis.rms})`);
   });
 
-  await step('creator: an interrupted export kept in browser storage recovers with interrupted provenance and can be discarded', async () => {
+  await step('creator: a cancelled export retains chunks, recovers with interrupted provenance and can be discarded', async () => {
+    assert((await page.locator('.creator-clip').count()) === 1, 'The exported timeline should still be open for the cancel check');
+    await page.getByRole('button', { name: 'Export timeline' }).click();
+    await page.waitForSelector('[aria-label="Cancel export"]');
+    await page.waitForFunction(
+      () => {
+        const text = document.querySelector('[data-testid="creator-export-progress"]')?.textContent ?? '';
+        const elapsed = /([0-9.]+)s\b/.exec(text);
+        return text.includes('recording:') && Boolean(elapsed) && Number(elapsed[1]) >= 1.3;
+      },
+      null,
+      { timeout: 15000 },
+    );
+    await page.getByRole('button', { name: 'Cancel export' }).click();
+    await page.waitForFunction(
+      () => {
+        const attempt = document.querySelector('[data-testid="creator-attempt"]')?.textContent ?? '';
+        const row = document.querySelector('[data-testid="creator-recovery-row"]')?.textContent ?? '';
+        return !document.querySelector('[aria-label="Cancel export"]') && attempt.includes('cancelled') && row.includes('interrupted');
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const cancelledSessions = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-recordings', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const sessions = await new Promise((resolve, reject) => {
+        const request = db.transaction('sessions', 'readonly').objectStore('sessions').getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return sessions.filter((session) => String(session.id).startsWith('creator-') && session.status === 'interrupted');
+    });
+    assert(cancelledSessions.length === 1, `Cancel should leave one interrupted creator session, saw ${cancelledSessions.length}`);
+    const session = cancelledSessions[0];
+    assert(
+      session.chunkCount >= 1 && session.totalBytes > 0,
+      `Cancelled export should persist encoder chunks, saw ${session.chunkCount} chunks / ${session.totalBytes} bytes`,
+    );
+    assert(String(session.name).includes('interrupted'), `Interrupted session name ${session.name}`);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.app-shell');
+    await page.getByRole('button', { name: 'Open creator timeline' }).click();
+    await page.waitForSelector('[data-testid="creator-panel"]');
+    await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="creator-recovery-row"]')));
+    const rowText = await page.locator('[data-testid="creator-recovery-row"]').first().innerText();
+    assert(
+      rowText.includes(session.name) && rowText.includes('interrupted'),
+      `Recovery row should show the cancelled session, saw ${rowText.slice(0, 140)}`,
+    );
+    const watcher = watchDownloads(page);
+    let recoveredWebmPath = '';
+    let recoveredReceiptPath = '';
+    try {
+      await page.getByRole('button', { name: `Recover ${session.name}` }).click();
+      const files = await waitForDownloads(watcher, 2, 20000);
+      const webmDownload = files.find((item) => item.suggestedFilename().endsWith('RECOVERED.webm'));
+      const receiptDownload = files.find((item) => item.suggestedFilename().endsWith('RECOVERED.receipt.json'));
+      assert(
+        webmDownload && receiptDownload,
+        `Expected RECOVERED WebM and receipt downloads, saw ${files.map((item) => item.suggestedFilename()).join(', ')}`,
+      );
+      recoveredWebmPath = path.join(tmpDir, 'creator-recovered.webm');
+      recoveredReceiptPath = path.join(tmpDir, 'creator-recovered.receipt.json');
+      await webmDownload.saveAs(recoveredWebmPath);
+      await receiptDownload.saveAs(recoveredReceiptPath);
+    } finally {
+      watcher.stop();
+    }
+    const receipt = JSON.parse(readFileSync(recoveredReceiptPath, 'utf8'));
+    const recoveredBytes = readFileSync(recoveredWebmPath);
+    const recoveredSha = createHash('sha256').update(recoveredBytes).digest('hex');
+    assert(
+      recoveredBytes.length > 1000 && recoveredBytes[0] === 0x1a && recoveredBytes[1] === 0x45 && recoveredBytes[2] === 0xdf && recoveredBytes[3] === 0xa3,
+      'Recovered file should be a real EBML WebM',
+    );
+    assert(receipt.provenance === 'recovered-interrupted', `Recovered receipt provenance ${receipt.provenance}`);
+    assert(receipt.sha256 === recoveredSha, 'Recovered receipt SHA-256 must match the recovered WebM bytes');
+    assert(receipt.sizeBytes === recoveredBytes.length, 'Recovered receipt sizeBytes must match the recovered WebM bytes');
+    assert(receipt.warnings.some((warning) => /interrupted/i.test(warning)), 'Recovered receipt should explain the interruption');
+    assert(
+      receipt.clipCount === 1 && receipt.captionCueCount === 1,
+      `Recovered receipt should keep clip/cue metadata, saw ${receipt.clipCount}/${receipt.captionCueCount}`,
+    );
+    assert(receipt.fps === 30 && receipt.width === 1280 && receipt.height === 720, `Recovered receipt format ${receipt.width}x${receipt.height}@${receipt.fps}`);
+    assert(Array.isArray(receipt.captionLanguages) && receipt.captionLanguages.includes('es'), 'Recovered receipt should keep required caption languages');
+    assert(
+      Number.isFinite(receipt.expectedDurationSeconds) && Math.abs(receipt.expectedDurationSeconds - 2) < 0.05,
+      `Recovered receipt should keep the timeline duration, saw ${receipt.expectedDurationSeconds}`,
+    );
+    await page.waitForFunction(() => document.querySelector('[data-testid="creator-recovery-row"]')?.textContent?.includes('recovered'));
+    await page.getByRole('button', { name: `Discard ${session.name}` }).click();
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="creator-recovery-row"]') && !document.querySelector('[data-testid="creator-attempt"]'),
+      null,
+      { timeout: 10000 },
+    );
+    const stored = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-recordings', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const sessions = await new Promise((resolve, reject) => {
+        const request = db.transaction('sessions', 'readonly').objectStore('sessions').getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const keys = await new Promise((resolve, reject) => {
+        const request = db.transaction('chunks', 'readonly').objectStore('chunks').getAllKeys();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return {
+        hasCreatorSession: sessions.some((item) => String(item.id).startsWith('creator-')),
+        hasCreatorChunk: keys.some((key) => String(key).startsWith('creator-')),
+      };
+    });
+    assert(!stored.hasCreatorSession && !stored.hasCreatorChunk, `Discard should drop creator sessions and chunks, saw ${JSON.stringify(stored)}`);
+  });
+
+  await step('creator: seeded interrupted chunks recover with interrupted provenance and can be discarded', async () => {
     const sessionId = 'creator-smoke-interrupted-1';
     const exportedBytes = readFileSync(creatorExportPath);
     const split = Math.floor(exportedBytes.length / 2);

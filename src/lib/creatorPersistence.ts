@@ -216,4 +216,22 @@ export async function clearExportAttempt(sessionId: string): Promise<void> {
   await remove(`export:${sessionId}`);
 }
 
+/** Clears older failed-export attempts once a later export succeeds. */
+export async function clearExportAttemptsExcept(sessionId: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const request = store.getAllKeys();
+    request.onsuccess = () => {
+      for (const key of request.result) {
+        if (typeof key === 'string' && key.startsWith('export:') && key !== `export:${sessionId}`) store.delete(key);
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Creator export attempts could not be cleared'));
+    tx.onabort = () => reject(tx.error ?? new Error('Creator export attempts were interrupted'));
+  });
+}
+
 export const creatorDraftStore = { openDb, STORE, CURRENT };

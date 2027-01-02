@@ -12,7 +12,7 @@ import { getMediaRuntime } from '../lib/media';
 import { downloadText } from '../lib/receipts';
 import { listStoredSessions } from '../lib/recordingStore';
 import type { StoredRecordingSession } from '../lib/recordingStore';
-import { makeTimelineClip, secondsToTimecode, timelineDuration } from '../lib/timeline';
+import { makeTimelineClip, normalizeTimeline, secondsToTimecode, timelineDuration } from '../lib/timeline';
 import { uid } from '../lib/utils';
 import { handleDroppedFiles } from '../state/actions';
 import { creatorOf, useStudio } from '../state/store';
@@ -79,7 +79,7 @@ export function CreatorPanel() {
   const setActiveCaptionLanguage = useStudio((s) => s.setActiveCaptionLanguage);
 
   const creator = creatorOf(project);
-  const timeline = creator.timeline;
+  const timeline = useMemo(() => normalizeTimeline(creator.timeline), [creator.timeline]);
   const captions = creator.captions;
   const captionLanguages = creator.captionLanguages;
   const activeCaptionLanguage = creator.activeCaptionLanguage;
@@ -112,7 +112,7 @@ export function CreatorPanel() {
   frameRef.current = frame;
   playingRef.current = playing;
 
-  const duration = useMemo(() => timelineDuration(timeline), [timeline]);
+  const duration = useMemo(() => (timeline.length ? Math.max(...timeline.map((clip) => clip.start + clip.duration)) : 0), [timeline]);
   const qa = useMemo(() => validateCaptions(captions, captionLanguages, duration), [captions, captionLanguages, duration]);
   const exportGate = useMemo(() => canExportTimeline(project), [project]);
   const sources = useMemo(() => project.inputs.filter((input) => TIMELINE_SOURCE_TYPES.has(input.type)), [project.inputs]);
@@ -188,6 +188,9 @@ export function CreatorPanel() {
       .then((restored) => {
         if (cancelled || !restored?.project.creator) return;
         const current = useStudio.getState().project;
+        const currentCreator = creatorOf(current);
+        // Never overwrite creator edits that came from an opened project.
+        if (currentCreator.timeline.length > 0 || currentCreator.captions.length > 0) return;
         const draftCreator = restored.project.creator;
         const valid = draftCreator.timeline.every((clip) => current.inputs.some((input) => input.id === clip.inputId));
         if (!valid || (draftCreator.timeline.length === 0 && draftCreator.captions.length === 0)) return;
@@ -368,6 +371,7 @@ export function CreatorPanel() {
     try {
       const result = await exportCreatorTimeline(project, timeline, setProgress, undefined, { signal: controller.signal });
       setLastExport({ fileName: result.fileName, receipt: result.receipt });
+      setAttempt(undefined);
       pushToast(`Exported ${result.fileName} (${formatBytes(result.receipt.sizeBytes)}).`, 'success');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') pushToast('Export cancelled. Partial chunks were kept for recovery.', 'warn');

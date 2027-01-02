@@ -16,7 +16,7 @@ import {
   readStoredRecordingBlob,
 } from './recordingStore';
 import { TimelineEngine } from '../engine/TimelineEngine';
-import { clearExportAttempt, newExportAttempt, saveExportAttempt } from './creatorPersistence';
+import { clearExportAttempt, clearExportAttemptsExcept, newExportAttempt, saveExportAttempt } from './creatorPersistence';
 
 export interface CreatorExportProgress {
   phase: 'preparing' | 'recording' | 'finalizing';
@@ -114,7 +114,7 @@ export function canExportCreatorData(
   captions: CaptionCue[],
   captionLanguages: string[],
 ): { ok: boolean; reason?: string } {
-  const clips = timeline;
+  const clips = normalizeTimeline(timeline);
   if (!clips.length) return { ok: false, reason: 'Add at least one clip to the timeline' };
   const duration = timelineDuration(clips);
   if (!(duration > 0)) return { ok: false, reason: 'Timeline duration is zero' };
@@ -211,6 +211,14 @@ export async function exportCreatorTimeline(
     projectName: project.name,
     mime: mimeType,
     startedAt,
+    creator: {
+      fps: project.settings.fps,
+      clipCount: normalized.length,
+      captionCueCount: captions.length,
+      captionLanguages: [...(creator?.captionLanguages ?? [])],
+      activeCaptionLanguage: activeLanguage,
+      expectedDurationSeconds: duration,
+    },
   }).catch(() => undefined);
   await saveExportAttempt(
     newExportAttempt({
@@ -514,6 +522,7 @@ export async function exportCreatorTimeline(
   await markStoredSession(sessionId, { status: 'complete', durationSec: measuredDuration, name: fileName, mime: mimeType }, true).catch(
     () => undefined,
   );
+  await clearExportAttemptsExcept(sessionId).catch(() => undefined);
   await clearExportAttempt(sessionId).catch(() => undefined);
   engine.stop();
   downloadBlob(blob, fileName);
@@ -538,27 +547,33 @@ export async function recoverCreatorExport(sessionId: string): Promise<CreatorRe
   const digest = await sha256Hex(blob);
   const elapsed = Math.max(0.001, (session.updatedAt - session.startedAt) / 1000);
   const durationSeconds = probed.audioDurationSeconds ?? probed.durationSeconds ?? elapsed;
+  const meta = session.creator;
+  const expected = meta?.expectedDurationSeconds;
+  const drift = expected !== undefined && Number.isFinite(expected) ? Math.abs(durationSeconds - expected) : undefined;
   const receipt = buildExportReceipt({
     projectId: session.projectName,
     projectName: session.projectName,
     startedAt,
     finishedAt,
     durationSeconds,
+    expectedDurationSeconds: expected,
+    driftSeconds: drift !== undefined ? Number(drift.toFixed(3)) : undefined,
     mimeType: session.mime,
     blob,
     sha256: digest,
     width: probed.width ?? 1280,
     height: probed.height ?? 720,
-    fps: 30,
-    clipCount: 0,
-    captionCueCount: 0,
-    captionLanguages: [],
-    activeCaptionLanguage: '',
+    fps: meta?.fps ?? 30,
+    clipCount: meta?.clipCount ?? 0,
+    captionCueCount: meta?.captionCueCount ?? 0,
+    captionLanguages: meta?.captionLanguages ?? [],
+    activeCaptionLanguage: meta?.activeCaptionLanguage ?? '',
     audioTrackCount: probed.hasAudio ? 1 : 0,
     videoTrackCount: probed.width ? 1 : 0,
     provenance: 'recovered-interrupted',
     warnings: [
       'Recovered from an interrupted recording. The source session did not finish normally.',
+      ...(drift !== undefined && drift > 1 ? [`Recovered capture differed from the timeline by ${drift.toFixed(2)}s.`] : []),
       ...(probed.hasAudio ? [] : ['No decodable audio samples were found in the recovered file.']),
     ],
   });

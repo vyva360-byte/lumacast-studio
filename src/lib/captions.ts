@@ -18,12 +18,12 @@ export function parseTimestamp(value: string): number | null {
 }
 
 export function formatTimestamp(seconds: number, vtt = false): string {
-  const clamped = Math.max(0, seconds);
-  const whole = Math.floor(clamped);
+  const totalMillis = Math.round(Math.max(0, seconds) * 1000);
+  const millis = totalMillis % 1000;
+  const whole = Math.floor(totalMillis / 1000);
   const hours = Math.floor(whole / 3600);
   const minutes = Math.floor((whole % 3600) / 60);
   const secs = whole % 60;
-  const millis = Math.round((clamped - whole) * 1000);
   const fraction = vtt ? '.' : ',';
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}${fraction}${String(millis).padStart(3, '0')}`;
 }
@@ -50,7 +50,7 @@ function parseCueBlocks(text: string, vtt: boolean): CaptionCue[] {
       start,
       end,
       text: body,
-      lang: vtt ? 'en' : 'en',
+      lang: 'en',
       translations: {},
     });
   }

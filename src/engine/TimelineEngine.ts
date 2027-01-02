@@ -253,8 +253,10 @@ export class TimelineEngine {
   }
 
   private pauseInactive(nextClipId: string): void {
+    const nextInputId = this.clips.find((clip) => clip.id === nextClipId)?.inputId;
     for (const clip of this.clips) {
-      if (clip.id === nextClipId) continue;
+      // Clips that share one source share one media element; never pause the active source.
+      if (clip.id === nextClipId || clip.inputId === nextInputId) continue;
       const runtime = getMediaRuntime(clip.inputId);
       try {
         runtime?.video?.pause();
