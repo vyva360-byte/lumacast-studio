@@ -2631,15 +2631,29 @@ async function main() {
     assert(receipt.clipCount === 1 && receipt.captionCueCount === 1, 'Receipt should record one clip and one caption cue');
     assert(Array.isArray(receipt.captionLanguages) && receipt.captionLanguages.includes('es'), 'Receipt should list required caption languages');
     assert(Math.abs(receipt.expectedDurationSeconds - 2) < 0.05, `Expected timeline duration 2s, saw ${receipt.expectedDurationSeconds}`);
-    assert(Number.isFinite(receipt.durationSeconds) && receipt.durationSeconds > 1.2 && receipt.durationSeconds < 3.2, `Receipt duration should be finite, saw ${receipt.durationSeconds}`);
+    assert(
+      Number.isFinite(receipt.durationSeconds) && receipt.durationSeconds > 1.2 && receipt.durationSeconds < 5,
+      `Receipt duration should be finite measured capture length, saw ${receipt.durationSeconds}`,
+    );
+    assert(
+      Number.isFinite(receipt.driftSeconds) &&
+        Math.abs(receipt.driftSeconds - Math.abs(receipt.durationSeconds - receipt.expectedDurationSeconds)) < 0.01,
+      `Receipt drift should equal measured minus expected duration, saw ${receipt.driftSeconds}`,
+    );
+    if (receipt.driftSeconds > 1) {
+      assert(
+        Array.isArray(receipt.warnings) && receipt.warnings.some((warning) => /differed/.test(warning)),
+        'Large real-time drift should be recorded as a receipt warning',
+      );
+    }
     const uiSha = (await page.locator('[data-testid="creator-export-sha"]').innerText()).trim();
     assert(uiSha === creatorExportSha, 'UI export SHA should match the receipt and downloaded bytes');
     const analysis = await analyseWebmInPage(page, webmBytes.toString('base64'));
     console.log(
-      `    exported ${webmBytes.length} bytes sha256 ${creatorExportSha.slice(0, 16)}… · ${analysis.width}x${analysis.height} ${Number(analysis.duration).toFixed(2)}s · advanced ${analysis.advanced.toFixed(2)}s · audio RMS ${analysis.rms.toFixed(4)}`,
+      `    exported ${webmBytes.length} bytes sha256 ${creatorExportSha.slice(0, 16)}… · ${analysis.width}x${analysis.height} ${Number(analysis.duration).toFixed(2)}s (receipt ${receipt.durationSeconds}s, drift ${receipt.driftSeconds}s) · advanced ${analysis.advanced.toFixed(2)}s · audio RMS ${analysis.rms.toFixed(4)}`,
     );
     assert(analysis.width === 1280 && analysis.height === 720, `Exported video dimensions ${analysis.width}x${analysis.height}`);
-    assert(analysis.duration > 1.5 && analysis.duration < 3, `Exported duration ${analysis.duration}`);
+    assert(analysis.duration > 1.5 && analysis.duration < 5, `Exported decoded audio duration ${analysis.duration}`);
     assert(analysis.advanced > 0.15, `Exported video did not advance during playback (${analysis.advanced})`);
     assert(analysis.rms > 0.001, `Decoded audio RMS too low (${analysis.rms})`);
   });
