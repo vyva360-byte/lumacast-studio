@@ -79,6 +79,8 @@ export class AudioEngine {
   private gateTimer: number | null = null;
   private lastGateTick = 0;
   private lastState: StudioState | null = null;
+  /** When set, creator timeline fader gains replace the normal program channel gains. */
+  private creatorMix: Map<string, number> | null = null;
   private pending = new Map<string, PendingInput>();
   private entries = new Map<string, ChannelEntry>();
   private freqScratch: Uint8Array<ArrayBuffer> | null = null;
@@ -508,11 +510,17 @@ export class AudioEngine {
     const channels = project.inputs.filter((i) => i.hasAudio);
     const soloActive = this.soloActiveFor(state);
     const onAir = collectOnAirIds(project);
+    const creatorMix = this.creatorMix;
 
     for (const input of channels) {
       const entry = this.entries.get(input.id);
       if (!entry) continue;
       this.applyChannelState(entry, input, state, now, soloActive, onAir);
+      if (creatorMix) {
+        // Creator timeline playback owns the fader gain so a muted or soloed Program
+        // source does not silence the timeline mix.
+        entry.fader.gain.setTargetAtTime(Math.max(TARGET_GAIN, creatorMix.get(input.id) ?? 0), now, 0.02);
+      }
     }
 
     for (const [id, entry] of this.entries) {
@@ -520,6 +528,28 @@ export class AudioEngine {
         entry.fader.gain.setTargetAtTime(TARGET_GAIN, now, 0.03);
       }
     }
+  }
+
+  /**
+   * Routes clip gains to channel faders for creator preview/export. Pass `null` to
+   * restore the normal Program mix from the last store state.
+   */
+  setCreatorMix(gains: Map<string, number> | null): void {
+    this.creatorMix = gains ? new Map(gains) : null;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const [id, entry] of this.entries) {
+      const gain = gains ? Math.max(TARGET_GAIN, gains.get(id) ?? 0) : null;
+      if (gain === null) continue;
+      try {
+        entry.fader.gain.cancelScheduledValues(now);
+        entry.fader.gain.setValueAtTime(gain, now);
+      } catch {
+        entry.fader.gain.value = gain;
+      }
+    }
+    if (!gains && this.lastState) this.updateMix(this.lastState);
   }
 
   /** Bypasses or enables the Master limiter before the Master meter, Record, Stream and cue. */

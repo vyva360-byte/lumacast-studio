@@ -6,7 +6,9 @@ import { clamp, presetBox, uid } from './utils';
 import { makeDefaultTitle } from '../state/seed';
 import type {
   Box,
+  CaptionCue,
   ChromaSettings,
+  CreatorState,
   DemoKind,
   EffectsSettings,
   InputDef,
@@ -15,6 +17,7 @@ import type {
   Project,
   ProjectSettings,
   SceneLayer,
+  TimelineClip,
   TitleData,
   TitleKind,
   TransitionType,
@@ -242,6 +245,56 @@ function normalizeInput(raw: unknown): InputDef | null {
   return input;
 }
 
+export function emptyCreatorState(): CreatorState {
+  return { timeline: [], captions: [], captionLanguages: [], activeCaptionLanguage: 'en', recoveryEnabled: true };
+}
+
+/** Reads creator timeline and caption data from a saved project, dropping clips with no input. */
+function normalizeCreatorState(raw: Record<string, unknown>, inputs: InputDef[]): CreatorState {
+  const rawTimeline = Array.isArray(raw.timeline) ? raw.timeline : [];
+  const rawCaptions = Array.isArray(raw.captions) ? raw.captions : [];
+  const timeline: TimelineClip[] = rawTimeline
+    .map((entry, index) => {
+      const value = isRecord(entry) ? entry : {};
+      return {
+        id: typeof value.id === 'string' && value.id ? value.id : `clip-${index + 1}`,
+        inputId: typeof value.inputId === 'string' ? value.inputId : '',
+        start: Number.isFinite(value.start) ? Math.max(0, Number(value.start)) : 0,
+        duration: Number.isFinite(value.duration) ? Math.max(0.1, Number(value.duration)) : 0.1,
+        offset: Number.isFinite(value.offset) ? Math.max(0, Number(value.offset)) : 0,
+        gain: Number.isFinite(value.gain) ? clamp(Number(value.gain), 0, 1) : 1,
+      };
+    })
+    .filter((clip) => clip.inputId && inputs.some((input) => input.id === clip.inputId));
+  const captions: CaptionCue[] = rawCaptions.map((entry, index) => {
+    const value = isRecord(entry) ? entry : {};
+    const translations: Record<string, string> = {};
+    if (isRecord(value.translations)) {
+      for (const [language, text] of Object.entries(value.translations)) {
+        if (typeof text === 'string') translations[language.slice(0, 24)] = text.slice(0, 600);
+      }
+    }
+    return {
+      id: typeof value.id === 'string' && value.id ? value.id.slice(0, 80) : `cue-${index + 1}`,
+      start: Number.isFinite(value.start) ? Math.max(0, Number(value.start)) : 0,
+      end: Number.isFinite(value.end) ? Math.max(0, Number(value.end)) : 0,
+      text: typeof value.text === 'string' ? value.text.slice(0, 600) : '',
+      lang: typeof value.lang === 'string' && value.lang ? value.lang.slice(0, 24) : 'en',
+      translations,
+    };
+  });
+  const captionLanguages = Array.isArray(raw.captionLanguages)
+    ? raw.captionLanguages.filter((language): language is string => typeof language === 'string').map((language) => language.slice(0, 24))
+    : [];
+  return {
+    timeline,
+    captions,
+    captionLanguages,
+    activeCaptionLanguage: typeof raw.activeCaptionLanguage === 'string' ? raw.activeCaptionLanguage.slice(0, 24) : 'en',
+    recoveryEnabled: raw.recoveryEnabled === undefined ? true : Boolean(raw.recoveryEnabled),
+  };
+}
+
 export function cleanProjectReferences(project: Project): Project {
   const valid = new Set(project.inputs.map((i) => i.id));
   const visual = (id: string | null): string | null => (id && valid.has(id) ? id : null);
@@ -280,6 +333,18 @@ export function cleanProjectReferences(project: Project): Project {
     settings = { ...settings, output2: { source: 'program' } };
   }
 
+  const creator = project.creator
+    ? {
+        ...project.creator,
+        timeline: project.creator.timeline.filter((clip) => valid.has(clip.inputId)).map((clip) => ({ ...clip })),
+        captions: project.creator.captions.map((cue) => ({
+          ...cue,
+          ...(cue.translations ? { translations: { ...cue.translations } } : {}),
+        })),
+        captionLanguages: [...project.creator.captionLanguages],
+      }
+    : undefined;
+
   return {
     ...project,
     version: 1,
@@ -289,6 +354,7 @@ export function cleanProjectReferences(project: Project): Project {
     previewId,
     overlays: overlays.slice(0, 4),
     overlayActive: overlayActive.slice(0, 4),
+    ...(creator ? { creator } : {}),
   };
 }
 
@@ -524,6 +590,7 @@ function toInterchangeProject(project: Project): Record<string, unknown> {
     // Fields below are kept for lossless round trips in this version. Earlier builds ignore them.
     transitionType: toEarlierTransition(clean.transitionType),
     transitionDurationMs: clean.settings.transitionDurationMs,
+    ...(clean.creator ? { creator: clean.creator } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -599,6 +666,7 @@ function parseProjectObject(raw: Record<string, unknown>): Project {
     overlays,
     overlayActive,
     transitionType,
+    ...(isRecord(raw.creator) ? { creator: normalizeCreatorState(raw.creator, inputs) } : {}),
   };
   return cleanProjectReferences(project);
 }

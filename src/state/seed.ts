@@ -234,5 +234,12 @@ export function createSeedProject(): Project {
     overlays: ['title-lower', null, null, null],
     overlayActive: [true, false, false, false],
     transitionType: 'fade',
+    creator: {
+      timeline: [],
+      captions: [],
+      captionLanguages: [],
+      activeCaptionLanguage: 'en',
+      recoveryEnabled: true,
+    },
   };
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Upload } from 'lucide-react';
 import { CleanOutput } from './components/CleanOutput';
 import { ContextMenu } from './components/ContextMenu';
+import { CreatorPanel } from './components/CreatorPanel';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { InputDeck } from './components/InputDeck';
@@ -23,10 +24,16 @@ function isFileDrag(event: DragEvent<HTMLElement>): boolean {
 export default function App() {
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
+  const creatorOpen = useStudio((s) => s.creatorOpen);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const state = useStudio.getState();
+
+      if (state.creatorOpen) {
+        if (event.key === 'Escape' && !isTextInput(event.target)) state.toggleCreator();
+        return;
+      }
 
       if (event.key === 'Escape') {
         if (state.contextMenu) {
@@ -137,6 +144,15 @@ export default function App() {
     const files = Array.from(event.dataTransfer.files);
     if (files.length > 0) void handleDroppedFiles(files);
   };
+
+  if (creatorOpen) {
+    return (
+      <div className="app-shell creator-mode">
+        <CreatorPanel />
+        <Toasts />
+      </div>
+    );
+  }
 
   return (
     <div

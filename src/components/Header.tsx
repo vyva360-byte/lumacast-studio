@@ -1,4 +1,4 @@
-import { CircleHelp, FolderOpen, Keyboard, Monitor, Redo2, Save, Settings2, Undo2, Zap } from 'lucide-react';
+import { CircleHelp, Clapperboard, FolderOpen, Keyboard, Monitor, Redo2, Save, Settings2, Undo2, Zap } from 'lucide-react';
 import { pickProjectFile, redoEdit, saveProjectFile, undoEdit } from '../state/actions';
 import { useStudio } from '../state/store';
 import { BrandLockup } from './Brand';
@@ -8,6 +8,7 @@ export function Header() {
   const settings = useStudio((s) => s.project.settings);
   const setProjectName = useStudio((s) => s.setProjectName);
   const openModal = useStudio((s) => s.openModal);
+  const toggleCreator = useStudio((s) => s.toggleCreator);
   const canUndo = useStudio((s) => s.past.length > 0);
   const canRedo = useStudio((s) => s.future.length > 0);
 
@@ -45,6 +46,10 @@ export function Header() {
       </div>
 
       <nav className="header-actions" aria-label="Project actions">
+        <button type="button" className="header-btn" onClick={toggleCreator} title="Open the creator timeline, captions and export" aria-label="Open creator timeline">
+          <Clapperboard size={16} />
+          <span>Creator</span>
+        </button>
         <button type="button" className="header-btn" onClick={pickProjectFile} title="Open a saved project file">
           <FolderOpen size={16} />
           <span>Open</span>

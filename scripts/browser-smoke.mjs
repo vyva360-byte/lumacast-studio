@@ -3,6 +3,7 @@
 // Run `npm run build` first, then `npm run test:browser` (needs Playwright Chromium: `npx playwright install chromium`).
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -40,6 +41,143 @@ function writeToneWav(filePath, sampleRate = 48000, seconds = 2, frequency = 440
 
 const fakeMicWavPath = path.join(tmpDir, 'fake-mic.wav');
 writeToneWav(fakeMicWavPath);
+
+let creatorExportPath = '';
+let creatorReceiptPath = '';
+let creatorExportSha = '';
+
+/** Records a real 2.4s WebM (moving canvas + 440Hz tone) inside the page for the creator import test. */
+async function makeSyntheticWebm(page, seconds = 2.4) {
+  const base64 = await page.evaluate(async ({ seconds }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 180;
+    const ctx = canvas.getContext('2d');
+    const stream = canvas.captureStream(30);
+    const audioCtx = new AudioContext();
+    await audioCtx.resume().catch(() => undefined);
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 440;
+    gain.gain.value = 0.35;
+    const dest = audioCtx.createMediaStreamDestination();
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start();
+    for (const track of dest.stream.getAudioTracks()) stream.addTrack(track);
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
+    const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 800_000 });
+    const chunks = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    const stopped = new Promise((resolve) => {
+      recorder.onstop = resolve;
+    });
+    recorder.start(200);
+    const started = performance.now();
+    await new Promise((resolve) => {
+      const draw = () => {
+        const t = (performance.now() - started) / 1000;
+        const grad = ctx.createLinearGradient(0, 0, 320, 180);
+        grad.addColorStop(0, `hsl(${(t * 120) % 360}, 80%, 45%)`);
+        grad.addColorStop(1, `hsl(${(t * 120 + 120) % 360}, 80%, 30%)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(20 + ((t * 120) % 240), 60, 60, 60);
+        if (performance.now() - started < seconds * 1000) requestAnimationFrame(draw);
+        else resolve();
+      };
+      draw();
+    });
+    recorder.stop();
+    await stopped;
+    try {
+      osc.stop();
+    } catch {
+      // already stopped
+    }
+    await audioCtx.close().catch(() => undefined);
+    stream.getTracks().forEach((track) => track.stop());
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }, { seconds });
+  return Buffer.from(base64, 'base64');
+}
+
+/** Loads a WebM file in the page, plays it, and decodes its audio to measure real RMS. */
+async function analyseWebmInPage(page, base64) {
+  return page.evaluate(async (encoded) => {
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'video/webm' });
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.src = URL.createObjectURL(blob);
+    document.body.appendChild(video);
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error('Exported WebM could not be decoded'));
+      setTimeout(() => reject(new Error('Exported WebM metadata timed out')), 6000);
+    });
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    const duration = video.duration;
+    await video.play();
+    const first = video.currentTime;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const second = video.currentTime;
+    video.pause();
+    const audioCtx = new AudioContext();
+    const decoded = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+    let sum = 0;
+    let count = 0;
+    for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
+      const data = decoded.getChannelData(channel);
+      for (let i = 0; i < data.length; i += 7) {
+        sum += data[i] * data[i];
+        count += 1;
+      }
+    }
+    const result = {
+      width,
+      height,
+      duration,
+      advanced: second - first,
+      rms: Math.sqrt(sum / Math.max(1, count)),
+      channels: decoded.numberOfChannels,
+    };
+    URL.revokeObjectURL(video.src);
+    video.remove();
+    await audioCtx.close().catch(() => undefined);
+    return result;
+  }, base64);
+}
+
+function watchDownloads(page) {
+  const items = [];
+  const handler = (download) => items.push(download);
+  page.on('download', handler);
+  return { items, stop: () => page.off('download', handler) };
+}
+
+async function waitForDownloads(watcher, count, timeoutMs = 20000) {
+  const started = Date.now();
+  while (watcher.items.length < count) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error(`Expected ${count} downloads, saw ${watcher.items.length}: ${watcher.items.map((item) => item.suggestedFilename()).join(', ')}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return watcher.items.slice(0, count);
+}
 
 let server = null;
 let browser = null;
@@ -2403,6 +2541,206 @@ async function main() {
       !stored.hasSession && !stored.hasChunk,
       `Deleting a recovered clip should drop its stored session and chunks, saw ${JSON.stringify(stored)}`,
     );
+  });
+
+  await step('creator: a synthetic WebM imports into the timeline and previews decoded frames', async () => {
+    await page.getByRole('button', { name: 'Open creator timeline' }).click();
+    await page.waitForSelector('.creator-shell');
+    const webm = await makeSyntheticWebm(page, 2.4);
+    assert(
+      webm.length > 3000 && webm[0] === 0x1a && webm[1] === 0x45 && webm[2] === 0xdf && webm[3] === 0xa3,
+      'Synthetic WebM fixture was not written as an EBML file',
+    );
+    const syntheticPath = path.join(tmpDir, 'synthetic-creator.webm');
+    writeFileSync(syntheticPath, webm);
+    await page.locator('input[aria-label="Import media"]').setInputFiles(syntheticPath);
+    await page.waitForSelector('.creator-clip');
+    assert((await page.locator('.creator-clip').count()) === 1, 'Imported media should add one timeline clip');
+    assert((await page.locator('.creator-clip').innerText()).includes('synthetic-creator'), 'Timeline clip should show the imported source name');
+    const durationValue = await page.locator('input[aria-label="Duration for synthetic-creator"]').inputValue();
+    assert(Number(durationValue) > 1.5, `Imported clip duration should come from file metadata, saw ${durationValue}`);
+    await page.waitForTimeout(600);
+    const preview = await canvasStats(page, 'canvas[aria-label="Creator preview"]');
+    assert(preview && preview.width === 1280 && preview.height === 720, 'Creator preview canvas should be 1280x720');
+    assert(preview.nonBlack > 0.2 && preview.avg > 12, `Creator preview looks blank (avg ${preview.avg}, nonBlack ${preview.nonBlack})`);
+    await page.getByRole('button', { name: 'Play timeline' }).click();
+    await page.waitForTimeout(800);
+    const during = await canvasStats(page, 'canvas[aria-label="Creator preview"]');
+    const timeText = await page.locator('[data-testid="creator-time"]').innerText();
+    const frameMatch = /frame (\d+)\/(\d+)/.exec(timeText);
+    assert(frameMatch && Number(frameMatch[1]) > 5, `Preview playback should advance frames, saw ${timeText}`);
+    assert(during && during.hash !== preview.hash, 'Preview canvas should change while the timeline plays');
+    await page.getByRole('button', { name: 'Pause timeline' }).click();
+  });
+
+  await step('creator: trim, caption QA gate and export produce real WebM bytes with a matching receipt', async () => {
+    const durationInput = page.locator('input[aria-label="Duration for synthetic-creator"]');
+    await durationInput.fill('2');
+    await page.locator('input[aria-label="New cue start"]').fill('0');
+    await page.locator('input[aria-label="New cue end"]').fill('1.6');
+    await page.locator('input[aria-label="New cue text"]').fill('Synthetic creator caption');
+    await page.locator('input[aria-label="New cue translation language"]').fill('es');
+    await page.locator('input[aria-label="New cue translation text"]').fill('Subtítulo sintético');
+    await page.getByRole('button', { name: 'Add caption cue' }).click();
+    await page.waitForSelector('[data-testid="creator-cue-0"]');
+    await page.locator('input[aria-label="Required caption language"]').fill('fr');
+    await page.getByRole('button', { name: 'Add required caption language' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="creator-qa"]')?.textContent?.includes('1 error'));
+    assert(await page.getByRole('button', { name: 'Export timeline' }).isDisabled(), 'Export should be blocked while caption QA has errors');
+    await page.getByRole('button', { name: 'Remove required language fr' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="creator-qa"]')?.textContent?.includes('0 errors'));
+    await page.locator('input[aria-label="Required caption language"]').fill('es');
+    await page.getByRole('button', { name: 'Add required caption language' }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="creator-qa"]')?.textContent?.includes('0 errors') &&
+        document.querySelector('.creator-language-chip')?.textContent?.includes('es'),
+    );
+    assert(!(await page.getByRole('button', { name: 'Export timeline' }).isDisabled()), 'Export should be enabled when caption QA is clean');
+    const watcher = watchDownloads(page);
+    try {
+      await page.getByRole('button', { name: 'Export timeline' }).click();
+      await page.waitForSelector('[data-testid="creator-export-result"]', { timeout: 30000 });
+      const files = await waitForDownloads(watcher, 2, 20000);
+      const webmDownload = files.find((item) => item.suggestedFilename().endsWith('.webm'));
+      const receiptDownload = files.find((item) => item.suggestedFilename().endsWith('.receipt.json'));
+      assert(
+        webmDownload && receiptDownload,
+        `Expected WebM and receipt downloads, saw ${files.map((item) => item.suggestedFilename()).join(', ')}`,
+      );
+      creatorExportPath = path.join(tmpDir, 'creator-export.webm');
+      creatorReceiptPath = path.join(tmpDir, 'creator-export.receipt.json');
+      await webmDownload.saveAs(creatorExportPath);
+      await receiptDownload.saveAs(creatorReceiptPath);
+    } finally {
+      watcher.stop();
+    }
+    const receipt = JSON.parse(readFileSync(creatorReceiptPath, 'utf8'));
+    const webmBytes = readFileSync(creatorExportPath);
+    creatorExportSha = createHash('sha256').update(webmBytes).digest('hex');
+    assert(receipt.format === 'lumacast-export-receipt' && receipt.version === 1, 'Receipt should be a version 1 lumacast-export-receipt');
+    assert(receipt.provenance === 'complete', `Expected complete provenance, saw ${receipt.provenance}`);
+    assert(receipt.sha256 === creatorExportSha, 'Receipt SHA-256 must match the downloaded WebM bytes');
+    assert(receipt.sizeBytes === webmBytes.length, 'Receipt sizeBytes must match the downloaded WebM bytes');
+    assert(
+      webmBytes.length > 4000 && webmBytes[0] === 0x1a && webmBytes[1] === 0x45 && webmBytes[2] === 0xdf && webmBytes[3] === 0xa3,
+      'Downloaded export should be a real EBML WebM file',
+    );
+    assert(receipt.videoTrackCount === 1 && receipt.audioTrackCount >= 1, `Receipt tracks video=${receipt.videoTrackCount} audio=${receipt.audioTrackCount}`);
+    assert(receipt.clipCount === 1 && receipt.captionCueCount === 1, 'Receipt should record one clip and one caption cue');
+    assert(Array.isArray(receipt.captionLanguages) && receipt.captionLanguages.includes('es'), 'Receipt should list required caption languages');
+    assert(Math.abs(receipt.expectedDurationSeconds - 2) < 0.05, `Expected timeline duration 2s, saw ${receipt.expectedDurationSeconds}`);
+    const uiSha = (await page.locator('[data-testid="creator-export-sha"]').innerText()).trim();
+    assert(uiSha === creatorExportSha, 'UI export SHA should match the receipt and downloaded bytes');
+    const analysis = await analyseWebmInPage(page, webmBytes.toString('base64'));
+    console.log(
+      `    exported ${webmBytes.length} bytes sha256 ${creatorExportSha.slice(0, 16)}… · ${analysis.width}x${analysis.height} ${Number(analysis.duration).toFixed(2)}s · advanced ${analysis.advanced.toFixed(2)}s · audio RMS ${analysis.rms.toFixed(4)}`,
+    );
+    assert(analysis.width === 1280 && analysis.height === 720, `Exported video dimensions ${analysis.width}x${analysis.height}`);
+    assert(analysis.duration > 1.5 && analysis.duration < 3, `Exported duration ${analysis.duration}`);
+    assert(analysis.advanced > 0.15, `Exported video did not advance during playback (${analysis.advanced})`);
+    assert(analysis.rms > 0.001, `Decoded audio RMS too low (${analysis.rms})`);
+  });
+
+  await step('creator: an interrupted export kept in browser storage recovers with interrupted provenance and can be discarded', async () => {
+    const sessionId = 'creator-smoke-interrupted-1';
+    const exportedBytes = readFileSync(creatorExportPath);
+    const split = Math.floor(exportedBytes.length / 2);
+    await page.evaluate(
+      async ({ id, base64, splitAt }) => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open('lumacast-recordings', 1);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(['sessions', 'chunks'], 'readwrite');
+          const now = Date.now();
+          tx.objectStore('sessions').put(
+            {
+              id,
+              name: 'Creator interrupted export.webm',
+              projectName: 'Evening Edition',
+              mime: 'video/webm',
+              startedAt: now - 6000,
+              updatedAt: now - 2000,
+              status: 'interrupted',
+              chunkCount: 2,
+              totalBytes: bytes.length,
+            },
+            id,
+          );
+          const first = bytes.slice(0, splitAt);
+          const second = bytes.slice(splitAt);
+          tx.objectStore('chunks').put({ bytes: first.buffer, type: 'video/webm' }, `${id}:00000000`);
+          tx.objectStore('chunks').put({ bytes: second.buffer, type: 'video/webm' }, `${id}:00000001`);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      },
+      { id: sessionId, base64: exportedBytes.toString('base64'), splitAt: split },
+    );
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.app-shell');
+    await page.getByRole('button', { name: 'Open creator timeline' }).click();
+    await page.waitForSelector('[data-testid="creator-panel"]');
+    await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="creator-recovery-row"]')));
+    const rowText = await page.locator('[data-testid="creator-recovery-row"]').first().innerText();
+    assert(
+      rowText.includes('Creator interrupted export.webm') && rowText.includes('interrupted'),
+      `Recovery row should show the interrupted session, saw ${rowText.slice(0, 140)}`,
+    );
+    const watcher = watchDownloads(page);
+    let recoveredWebmPath = '';
+    let recoveredReceiptPath = '';
+    try {
+      await page.getByRole('button', { name: 'Recover Creator interrupted export.webm' }).click();
+      const files = await waitForDownloads(watcher, 2, 20000);
+      const webmDownload = files.find((item) => item.suggestedFilename().endsWith('RECOVERED.webm'));
+      const receiptDownload = files.find((item) => item.suggestedFilename().endsWith('RECOVERED.receipt.json'));
+      assert(
+        webmDownload && receiptDownload,
+        `Expected RECOVERED WebM and receipt downloads, saw ${files.map((item) => item.suggestedFilename()).join(', ')}`,
+      );
+      recoveredWebmPath = path.join(tmpDir, 'creator-recovered.webm');
+      recoveredReceiptPath = path.join(tmpDir, 'creator-recovered.receipt.json');
+      await webmDownload.saveAs(recoveredWebmPath);
+      await receiptDownload.saveAs(recoveredReceiptPath);
+    } finally {
+      watcher.stop();
+    }
+    const receipt = JSON.parse(readFileSync(recoveredReceiptPath, 'utf8'));
+    const recoveredSha = createHash('sha256').update(readFileSync(recoveredWebmPath)).digest('hex');
+    assert(receipt.provenance === 'recovered-interrupted', `Recovered receipt provenance ${receipt.provenance}`);
+    assert(receipt.sha256 === recoveredSha && recoveredSha === creatorExportSha, 'Recovered bytes should rebuild the same media hash');
+    assert(receipt.warnings.some((warning) => /interrupted/i.test(warning)), 'Recovered receipt should explain the interruption');
+    await page.waitForFunction(() => document.querySelector('[data-testid="creator-recovery-row"]')?.textContent?.includes('recovered'));
+    await page.getByRole('button', { name: 'Discard Creator interrupted export.webm' }).click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="creator-recovery-row"]'));
+    const stored = await page.evaluate(async ({ id }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('lumacast-recordings', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const session = await new Promise((resolve, reject) => {
+        const request = db.transaction('sessions', 'readonly').objectStore('sessions').get(id);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const keys = await new Promise((resolve, reject) => {
+        const request = db.transaction('chunks', 'readonly').objectStore('chunks').getAllKeys();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return { hasSession: Boolean(session), hasChunk: keys.some((key) => String(key).startsWith(`${id}:`)) };
+    }, { id: sessionId });
+    assert(!stored.hasSession && !stored.hasChunk, `Discard should drop stored session and chunks, saw ${JSON.stringify(stored)}`);
   });
 
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);

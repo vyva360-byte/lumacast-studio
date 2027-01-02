@@ -3,7 +3,9 @@ import { sweepRemovedAssets, trackRemovedAssets } from '../lib/assetCleanup';
 import { cleanProjectReferences } from '../lib/project';
 import { createSeedProject } from './seed';
 import type {
+  CaptionCue,
   ContextMenuState,
+  CreatorState,
   DeckFilter,
   InputDef,
   ModalName,
@@ -14,6 +16,7 @@ import type {
   RightTab,
   StreamState,
   StudioState,
+  TimelineClip,
   Toast,
 } from '../types';
 
@@ -45,7 +48,18 @@ interface StudioActions {
   setContextMenu: (menu: ContextMenuState | null) => void;
   toggleCleanOutput: () => void;
   toggleMultiview: () => void;
+  toggleCreator: () => void;
   toggleFtb: () => void;
+
+  updateCreator: (patch: Partial<CreatorState> | ((creator: CreatorState) => CreatorState), recordHistory?: boolean) => void;
+  addTimelineClip: (clip: TimelineClip) => void;
+  updateTimelineClip: (id: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
+  removeTimelineClip: (id: string) => void;
+  addCaptionCue: (cue: CaptionCue) => void;
+  updateCaptionCue: (id: string, patch: Partial<CaptionCue>, recordHistory?: boolean) => void;
+  removeCaptionCue: (id: string) => void;
+  setCaptionLanguages: (languages: string[], recordHistory?: boolean) => void;
+  setActiveCaptionLanguage: (language: string) => void;
 
   pushToast: (message: string, tone?: Toast['tone']) => void;
   dismissToast: (id: string) => void;
@@ -71,6 +85,27 @@ export type StudioStore = StudioState & StudioActions;
 
 const HISTORY_LIMIT = 60;
 const COALESCE_MS = 650;
+
+const DEFAULT_CREATOR: CreatorState = {
+  timeline: [],
+  captions: [],
+  captionLanguages: [],
+  activeCaptionLanguage: 'en',
+  recoveryEnabled: true,
+};
+
+/** Creator state for projects opened from files or seeds that predate the creator workflow. */
+export function creatorOf(project: Project): CreatorState {
+  const creator = project.creator;
+  if (!creator) return { ...DEFAULT_CREATOR };
+  return {
+    timeline: creator.timeline ?? [],
+    captions: creator.captions ?? [],
+    captionLanguages: creator.captionLanguages ?? [],
+    activeCaptionLanguage: creator.activeCaptionLanguage || 'en',
+    recoveryEnabled: creator.recoveryEnabled !== false,
+  };
+}
 
 /** Restores an edited project snapshot without rewinding live bus and overlay on/off state. */
 function mergeRestoredProject(restored: Project, current: Project): Project {
@@ -120,6 +155,7 @@ export const useStudio = create<StudioStore>((set, get) => {
     contextMenu: null,
     cleanOutput: false,
     multiviewOpen: false,
+    creatorOpen: false,
     ftb: false,
     record: { status: 'idle', startedAt: null, paused: false, pausedAt: null },
     stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },
@@ -277,6 +313,89 @@ export const useStudio = create<StudioStore>((set, get) => {
     setContextMenu: (menu) => set({ contextMenu: menu }),
     toggleCleanOutput: () => set((s) => ({ cleanOutput: !s.cleanOutput })),
     toggleMultiview: () => set((s) => ({ multiviewOpen: !s.multiviewOpen })),
+    toggleCreator: () => set((s) => ({ creatorOpen: !s.creatorOpen })),
+
+    updateCreator: (patch, recordHistory = true) => {
+      if (recordHistory) remember('creator');
+      set((s) => {
+        const current = creatorOf(s.project);
+        const creator = typeof patch === 'function' ? patch(current) : { ...current, ...patch };
+        return { project: { ...s.project, creator } };
+      });
+    },
+
+    addTimelineClip: (clip) => {
+      remember('creator-timeline');
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, timeline: [...creator.timeline, clip] } } };
+      });
+    },
+
+    updateTimelineClip: (id, patch, recordHistory = true) => {
+      if (recordHistory) remember(`creator-clip:${id}`);
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return {
+          project: {
+            ...s.project,
+            creator: { ...creator, timeline: creator.timeline.map((clip) => (clip.id === id ? { ...clip, ...patch } : clip)) },
+          },
+        };
+      });
+    },
+
+    removeTimelineClip: (id) => {
+      remember('creator-timeline');
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, timeline: creator.timeline.filter((clip) => clip.id !== id) } } };
+      });
+    },
+
+    addCaptionCue: (cue) => {
+      remember('creator-captions');
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, captions: [...creator.captions, cue] } } };
+      });
+    },
+
+    updateCaptionCue: (id, patch, recordHistory = true) => {
+      if (recordHistory) remember(`creator-cue:${id}`);
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return {
+          project: {
+            ...s.project,
+            creator: { ...creator, captions: creator.captions.map((cue) => (cue.id === id ? { ...cue, ...patch } : cue)) },
+          },
+        };
+      });
+    },
+
+    removeCaptionCue: (id) => {
+      remember('creator-captions');
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, captions: creator.captions.filter((cue) => cue.id !== id) } } };
+      });
+    },
+
+    setCaptionLanguages: (languages, recordHistory = true) => {
+      if (recordHistory) remember('creator-caption-languages');
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, captionLanguages: [...languages] } } };
+      });
+    },
+
+    setActiveCaptionLanguage: (language) => {
+      set((s) => {
+        const creator = creatorOf(s.project);
+        return { project: { ...s.project, creator: { ...creator, activeCaptionLanguage: language || 'en' } } };
+      });
+    },
     toggleFtb: () => set((s) => ({ ftb: !s.ftb })),
 
     pushToast: (message, tone = 'info') => {
@@ -365,6 +484,7 @@ export const useStudio = create<StudioStore>((set, get) => {
         contextMenu: null,
         cleanOutput: false,
         multiviewOpen: false,
+        creatorOpen: false,
         ftb: false,
         record: { status: 'idle', startedAt: null, paused: false, pausedAt: null },
         stream: { status: 'offline', startedAt: null, error: null, bitrateKbps: null },

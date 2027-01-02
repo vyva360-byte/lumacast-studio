@@ -202,6 +202,103 @@ export interface ProjectSettings {
   encoding?: EncodingSettings;
 }
 
+export interface TimelineClip {
+  id: string;
+  inputId: string;
+  /** Timeline position in seconds. */
+  start: number;
+  /** Visible duration in seconds. */
+  duration: number;
+  /** Source offset in seconds (trim-in point). */
+  offset: number;
+  /** 0..1 gain applied to the clip's embedded audio, in addition to input gain. */
+  gain: number;
+}
+
+export interface CaptionCue {
+  id: string;
+  /** Cue start in seconds on the creator timeline. */
+  start: number;
+  /** Cue end in seconds on the creator timeline. */
+  end: number;
+  /** Source-language text. */
+  text: string;
+  /** BCP-47 source language tag. */
+  lang: string;
+  /** Additional language tag → translated text. */
+  translations?: Record<string, string>;
+}
+
+export type CaptionIssueCode =
+  | 'empty-text'
+  | 'invalid-language'
+  | 'invalid-time'
+  | 'overlap'
+  | 'outside-timeline'
+  | 'too-fast'
+  | 'duplicate-id'
+  | 'missing-translation';
+
+export interface CaptionIssue {
+  cueId: string;
+  code: CaptionIssueCode;
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+export interface CaptionQa {
+  cues: number;
+  languages: string[];
+  duration: number;
+  coverage: number;
+  issues: CaptionIssue[];
+  errors: number;
+  warnings: number;
+}
+
+export interface CreatorState {
+  timeline: TimelineClip[];
+  captions: CaptionCue[];
+  /** Languages that must pass QA before export. */
+  captionLanguages: string[];
+  activeCaptionLanguage: string;
+  recoveryEnabled: boolean;
+}
+
+export type ExportProvenance = 'complete' | 'recovered-interrupted';
+
+export interface ExportReceipt {
+  id: string;
+  format: 'lumacast-export-receipt';
+  version: 1;
+  projectId: string;
+  projectName: string;
+  startedAt: string;
+  finishedAt: string;
+  durationSeconds: number;
+  /** Requested timeline duration; real-time capture can differ slightly. */
+  expectedDurationSeconds?: number;
+  /** Absolute measured-versus-requested duration difference, when known. */
+  driftSeconds?: number;
+  wallClockSeconds: number;
+  width: number;
+  height: number;
+  fps: number;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  clipCount: number;
+  captionCueCount: number;
+  captionLanguages: string[];
+  activeCaptionLanguage: string;
+  audioTrackCount: number;
+  videoTrackCount: number;
+  provenance: ExportProvenance;
+  warnings: string[];
+  /** Git commit of the build when supplied by build environment. */
+  buildCommit?: string;
+}
+
 export interface Project {
   version: 1;
   name: string;
@@ -212,6 +309,7 @@ export interface Project {
   overlays: (string | null)[];
   overlayActive: boolean[];
   transitionType: TransitionType;
+  creator?: CreatorState;
 }
 
 export type RightTab = 'audio' | 'control' | 'replay';
@@ -305,6 +403,7 @@ export interface StudioState {
   contextMenu: ContextMenuState | null;
   cleanOutput: boolean;
   multiviewOpen: boolean;
+  creatorOpen: boolean;
   ftb: boolean;
   record: RecordState;
   stream: StreamState;
