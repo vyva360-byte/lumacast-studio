@@ -2759,7 +2759,7 @@ async function main() {
       null,
       { timeout: 10000 },
     );
-    const stored = await page.evaluate(async () => {
+    const stored = await page.evaluate(async ({ id }) => {
       const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open('lumacast-recordings', 1);
         request.onsuccess = () => resolve(request.result);
@@ -2777,11 +2777,11 @@ async function main() {
       });
       db.close();
       return {
-        hasCreatorSession: sessions.some((item) => String(item.id).startsWith('creator-')),
-        hasCreatorChunk: keys.some((key) => String(key).startsWith('creator-')),
+        hasSession: sessions.some((item) => String(item.id) === id),
+        hasChunk: keys.some((key) => String(key).startsWith(`${id}:`)),
       };
-    });
-    assert(!stored.hasCreatorSession && !stored.hasCreatorChunk, `Discard should drop creator sessions and chunks, saw ${JSON.stringify(stored)}`);
+    }, { id: session.id });
+    assert(!stored.hasSession && !stored.hasChunk, `Discard should drop the cancelled session and its chunks, saw ${JSON.stringify(stored)}`);
   });
 
   await step('creator: seeded interrupted chunks recover with interrupted provenance and can be discarded', async () => {
