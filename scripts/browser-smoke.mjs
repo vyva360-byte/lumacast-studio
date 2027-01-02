@@ -149,7 +149,8 @@ async function analyseWebmInPage(page, base64) {
     const result = {
       width,
       height,
-      duration,
+      duration: decoded.duration,
+      videoDuration: Number.isFinite(duration) ? duration : null,
       advanced: second - first,
       rms: Math.sqrt(sum / Math.max(1, count)),
       channels: decoded.numberOfChannels,
@@ -2630,6 +2631,7 @@ async function main() {
     assert(receipt.clipCount === 1 && receipt.captionCueCount === 1, 'Receipt should record one clip and one caption cue');
     assert(Array.isArray(receipt.captionLanguages) && receipt.captionLanguages.includes('es'), 'Receipt should list required caption languages');
     assert(Math.abs(receipt.expectedDurationSeconds - 2) < 0.05, `Expected timeline duration 2s, saw ${receipt.expectedDurationSeconds}`);
+    assert(Number.isFinite(receipt.durationSeconds) && receipt.durationSeconds > 1.2 && receipt.durationSeconds < 3.2, `Receipt duration should be finite, saw ${receipt.durationSeconds}`);
     const uiSha = (await page.locator('[data-testid="creator-export-sha"]').innerText()).trim();
     assert(uiSha === creatorExportSha, 'UI export SHA should match the receipt and downloaded bytes');
     const analysis = await analyseWebmInPage(page, webmBytes.toString('base64'));
