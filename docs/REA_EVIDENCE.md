@@ -209,3 +209,19 @@ Not verified for this continuation:
 - A browser fixture that ends a real camera, screen or microphone capture track mid-recording (unit tests cover the track-end binding and flush; the browser suite covers stored-session recovery, not a live device track ending).
 - Decoded audio analysis of a recorded WebM (the suite checks meter levels and routing, not the encoded PCM).
 - Real camera, microphone or screen hardware, a real WHIP peer, Firefox or Safari, and a 10-minute show run.
+
+### Creator workflow (2027-01-02)
+
+A synthetic creator workflow now runs end to end inside the app: import a local video, image or audio file onto the timeline; edit a clip's start, duration, trim offset and gain; preview real decoded media with captions and audio; add captions by hand or from SRT/VTT, require translation languages, run caption QA and download SRT/VTT; export the timeline in real time to WebM with a `.receipt.json`; recover an interrupted export from IndexedDB chunks with `recovered-interrupted` provenance and discard it when done.
+
+- **Boundary.** Creator export sessions use `creator-` ids in the existing `lumacast-recordings` IndexedDB store. Program recording auto-recovery skips those ids, so the Creator panel owns creator recovery and the user sees one recovery row with explicit provenance instead of a duplicate RECOVERED Program clip.
+- **Focused tests.** 19 new unit tests across `src/lib/timeline.test.ts` (6), `src/lib/captions.test.ts` (8) and `src/lib/receipts.test.ts` (5), plus 3 new browser checks (38 import/preview frames, 39 caption QA gate and export, 40 interrupted export recovery and discard). Broader suite: 12 files / 113 unit tests and 40 browser checks.
+- **Managed evidence on AWS Build Box.** Job `a9a8f449-9a5e-4e3d-a9eb-42f3f35e9789` Success (attempt 1), commit `973794b77a6740a4c074a2f30aee8ea80bcf0c3c` / tree `8ea4bc481d23e0132a02c19a1588d91b2e9d93dd`: `npm ci`, typecheck passed, 12 files / 113 tests passed, production Vite build passed, Playwright passed 40 checks with 0 page errors and 0 console errors. The browser export produced 701,881 bytes at 1280x720; measured duration 3.24 s (receipt 3.24 s, drift 1.24 s), playback advanced 0.56 s, decoded audio RMS 0.1109. The interrupted-export check rebuilt the same SHA-256, downloaded it with `recovered-interrupted` provenance and removed the session and chunks on Discard.
+- **Retained artifact.** `artifacts/lumacast-studio-dist-973794b.zip`, 5,981,739 bytes, SHA-256 `c83ec26dbec128861653d98420d7be22aa38b10fefd7cd64405d119d00757aea`, was copied from build lane `i-07e5a4d6230c49f9b` to `s3://habiff-build-box-214161650864-us-east-2/lumacast-artifacts/a9a8f449-9a5e-4e3d-a9eb-42f3f35e9789/lumacast-studio-dist-973794b.zip`, downloaded again from S3, and matched on size and SHA-256.
+- **Iteration record.** Job `a099436c-a4a0-409f-a093-0812c80a1a21` passed the build and 113 unit tests, failed only the new browser check 38 because the MediaRecorder WebM reported an indefinite `video.duration`; job `141faaff-90e1-4e90-a39b-044861d28578` failed only the new duration assertion because real-time capture measured 3.24 s for a 2.0 s timeline. Job `029a0424-a4b5-4c1f-a36e-e9f0124faae3` passed checks 1-39 and exposed program auto-recovery claiming the seeded `creator-` session on reload; `973794b` skips `creator-` ids. The 94 existing unit tests and 37 existing browser checks passed in each of these jobs.
+
+Not verified for the creator workflow:
+
+- Browser coverage for overlapping multi-clip video compositing, export cancel/resume controls, and caption rendering in a second language (timeline math, caption QA and SRT/VTT serialization are unit-tested).
+- Real camera/microphone hardware, a real WHIP peer, Firefox or Safari, and a 10-minute show run.
+- The dist ZIP is retained in private S3 and reports only; nothing was published, released or deployed.
